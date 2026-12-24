@@ -49,6 +49,32 @@
     dest: /usr/local/bin/site-admin
     state: link
 
+- name: 通知コマンド
+  ansible.builtin.file:
+    src: "{{ site_admin_root }}/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+  loop:
+    - notify-chatwork
+    - certbot-renew
+
+- name: 通知設定
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/notify/notify.yml.example"
+    dest: "{{ site_admin_root }}/notify.yml"
+    force: false
+    mode: "0640"
+
+- name: 証明書更新 cron
+  ansible.builtin.copy:
+    dest: /etc/cron.d/certbot-renew
+    mode: "0644"
+    content: |
+      SHELL=/bin/bash
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      15 3 * * * root /usr/local/bin/certbot-renew >/var/log/site-admin/certbot-renew.log 2>&1
+
+
 - name: フロント設定
   ansible.builtin.copy:
     dest: "{{ site_admin_root }}/config.yml"

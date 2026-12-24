@@ -23,6 +23,7 @@
     - "{{ backend_wp_root }}"
     - "{{ backend_db_root }}"
     - /opt/wp-agent/mu-plugins
+    - /opt/wp-agent/secrets
 
 - name: company-wp ネットワーク
   ansible.builtin.command: docker network create company-wp
@@ -64,6 +65,19 @@
     src: "{{ playbook_dir }}/../../bin/"
     dest: /opt/wp-agent/
     mode: "0755"
+
+- name: バックエンドの通知設定
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/notify/notify.yml.example"
+    dest: /opt/wp-agent/notify.yml
+    force: false
+    mode: "0640"
+
+- name: バックエンド通知設定の token パス
+  ansible.builtin.replace:
+    path: /opt/wp-agent/notify.yml
+    regexp: "token_file: .*"
+    replace: "token_file: /opt/wp-agent/secrets/chatwork.token"
 
 - name: wp-agent トークン
   ansible.builtin.shell: |

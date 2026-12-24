@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""証明書を更新し、失敗したら Chatwork へ通知する。"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from company_infra.notify import notify_failure  # noqa: E402
+
+
+def main() -> None:
+    result = subprocess.run(
+        ["certbot", "renew", "--quiet"],
+        text=True,
+        capture_output=True,
+    )
+    if result.returncode == 0:
+        print("certbot renew ok")
+        return
+
+    detail = (result.stderr or result.stdout or "certbot renew failed").strip()
+    try:
+        notify_failure("証明書の自動更新に失敗しました", detail)
+    except SystemExit as exc:
+        print(exc, file=sys.stderr)
+    raise SystemExit(result.returncode)
+
+
+if __name__ == "__main__":
+    main()

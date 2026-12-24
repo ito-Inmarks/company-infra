@@ -29,6 +29,8 @@ examples/local/   手元確認用
 - 図のまとめ: [docs/DIAGRAMS.md](docs/DIAGRAMS.md)
 - 構成: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 階層と理由: [docs/DIRECTORY.md](docs/DIRECTORY.md)
+- 運用、PHP / WP / 証明書の更新: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- Chatwork 通知: [docs/NOTIFY.md](docs/NOTIFY.md)
 
 ## 最初の使い方
 

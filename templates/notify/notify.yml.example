@@ -1,0 +1,3 @@
+enabled: false
+room_id: "123456789"
+token_file: /opt/site-admin/secrets/chatwork.token

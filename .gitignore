@@ -7,6 +7,9 @@ ansible/group_vars/**/vault.yml
 **/*.key
 **/htpasswd
 **/deploy_key
+**/chatwork.token
+**/notify.yml
+!templates/notify/notify.yml.example
 **/.env
 !**/.env.example
 

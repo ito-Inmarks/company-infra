@@ -69,3 +69,4 @@ stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追�
 - バックアップ: 毎日、サイト単位、オブジェクトストレージ、7 日
 - SSH: 公開鍵を登録した人だけ
 - DNS: 登録はムームードメイン、運用は ConoHa DNS
+- PHP / WP / 証明書の更新手順: [OPERATIONS.md](OPERATIONS.md)

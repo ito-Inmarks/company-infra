@@ -23,6 +23,7 @@ from company_infra.common import (  # noqa: E402
     validate_host,
     write_secret,
 )
+from company_infra.notify import notify_failure  # noqa: E402
 
 
 def config_path() -> Path:
@@ -209,7 +210,18 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except SystemExit as exc:
+        if exc.code not in (0, None) and not getattr(args, "dry_run", False):
+            try:
+                notify_failure(
+                    f"site-admin {args.command} に失敗しました",
+                    str(exc),
+                )
+            except SystemExit:
+                pass
+        raise
 
 
 if __name__ == "__main__":

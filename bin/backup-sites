@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from company_infra.common import load_yaml, run
+from company_infra.notify import notify_failure
 
 
 def main() -> None:
@@ -62,4 +63,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:  # noqa: BLE001
+        try:
+            notify_failure("バックアップに失敗しました", str(exc))
+        except SystemExit:
+            pass
+        raise
