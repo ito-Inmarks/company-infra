@@ -8,17 +8,51 @@
 
 | 操作 | 画面で指定するもの | 処理の中身 |
 | --- | --- | --- |
-| サイト作成 | ホスト名、Git、WP の有無 | clone、`public_html` 公開、Basic 認証、必要なら WP と `/wp/` 中継 |
+| Deploy key の準備 | ホスト名、Git | そのホスト用の鍵を作り、GitHub へ登録する公開鍵を出す |
+| サイト作成 | ホスト名、Git、WP の有無 | Deploy key 登録後に clone、`public_html` 公開、Basic 認証、必要なら WP と `/wp/` 中継 |
 | 公開ファイルの反映 | 対象ホスト | そのサイトの `main` を fast-forward で pull |
 | 本番の公開 | 対象ホスト | Basic 認証を外す |
 | WP イメージの載せ替え | 環境（stg / 本番） | 共通イメージを各サイトのコンテナへ適用。`wp-content` と DB は残す |
 | バックアップ | 環境 | サイト単位で DB と uploads を固める |
 
-サイト作成と pull の裏側は、すでに `site-admin` にあります。公開、イメージ載せ替え、バックアップの画面操作は、定型処理が揃ってから載せます。
+Deploy key の準備、サイト作成、pull の裏側は、すでに `site-admin` にあります。公開、イメージ載せ替え、バックアップの画面操作は、定型処理が揃ってから載せます。
 
 Ansible、VPS 作成、DNS、証明書の初回取得は、日常の画面操作ではなく基盤のセットアップです。
 
+## Deploy key の準備
+
+GitHub の private リポジトリを clone するには、先にそのホスト用の公開鍵を Deploy key として登録します。秘密鍵は `/srv/sites/{host}/secrets/deploy_key` に置きます。ホストごとに鍵を分けます。stg と本番が同じ Git を使う場合も、鍵は別々に作り、同じリポジトリへ両方登録します。
+
+画面の指定:
+
+- ホスト名: `hoge-site.test.hoge.com`
+- Git: `git@github.com:example/hoge-site.git`
+
+処理の順番:
+
+1. そのホスト用の鍵が無ければ作る
+2. 公開鍵を画面に出す
+3. 担当が GitHub の対象リポジトリへ、読み取り専用の Deploy key として登録する
+
+登録が終わるまで clone しません。
+
+### 補足: 同じ処理のコマンド
+
+```bash
+site-admin prepare \
+  --host hoge-site.test.hoge.com \
+  --repo git@github.com:example/hoge-site.git
+```
+
+このコマンドが行うこと:
+
+1. `/srv/sites/{host}/secrets/` を作る
+2. `deploy_key` が無ければ ed25519 の鍵を作る
+3. 公開鍵を表示する
+
 ## サイト作成
+
+Deploy key を使う Git では、準備と GitHub 登録のあとで作成します。
 
 画面の指定例:
 
@@ -28,7 +62,7 @@ Ansible、VPS 作成、DNS、証明書の初回取得は、日常の画面操作
 
 処理の順番:
 
-1. `/srv/sites/{host}/repo` へ `main` を clone する
+1. 登録済みの Deploy key で `/srv/sites/{host}/repo` へ `main` を clone する
 2. `public_html` があるか確認する。無ければ失敗する
 3. Basic 認証のユーザーとパスワードを作り、`secrets/htpasswd` へ置く
 4. WP を作る場合
@@ -58,7 +92,7 @@ site-admin create \
 このコマンドが行うこと:
 
 1. ホスト名を検証する
-2. Git を clone する
+2. Git が SSH なら、そのホストの `deploy_key` で clone する。鍵が無ければ鍵だけ作って止め、公開鍵の登録を待つ
 3. Basic 認証を作る
 4. `--with-wp` ならログインパスを発行し、バックエンドの `wp-agent` へ作成を依頼する
 5. VirtualHost を生成して有効化する
@@ -68,7 +102,7 @@ site-admin create \
 
 | 指定 | 意味 |
 | --- | --- |
-| `--deploy-key` | clone に使う読み取り専用鍵のパス |
+| `--deploy-key` | clone に使う秘密鍵のパス。省略時は `/srv/sites/{host}/secrets/deploy_key` |
 | `--basic-user` / `--basic-pass` | Basic 認証を自分で決める。省略時は自動生成 |
 | `--dry-run` | 実サーバを変えず、生成物だけ確認する |
 
@@ -80,7 +114,7 @@ HTML / CSS / JS を更新したときだけ行います。ニュースや予約�
 
 1. そのサイトの作業ツリーに未コミット変更が無いか見る。緊急 SFTP の残骸があれば失敗する
 2. ブランチが `main` であることを確認する
-3. `origin` の `main` を fast-forward で取り込む
+3. そのホストの Deploy key で `origin` の `main` を fast-forward で取り込む
 
 ### 補足: 同じ処理のコマンド
 
@@ -97,7 +131,7 @@ site-admin pull --host hoge-site.test.hoge.com
 1. サイトディレクトリがあるか確認する
 2. `git status --porcelain` が空でなければ止める
 3. `HEAD` が `main` でなければ止める
-4. `git fetch origin main` のあと `git pull --ff-only origin main` する
+4. そのホストの `secrets/deploy_key` を使って `git fetch origin main` し、`git pull --ff-only origin main` する
 
 ## 本番の公開
 

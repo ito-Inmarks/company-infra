@@ -11,6 +11,8 @@
   secrets/
     htpasswd
     deploy_key
+    deploy_key.pub
+    repo
     login_path
 /etc/apache2/sites-available/
   {host}.conf                     自動生成する VirtualHost
@@ -47,6 +49,7 @@ WP は脆弱性が多く、PHP のバージョンアップ保守も続きます�
 | 公開は `public_html` だけ | 完成品以外を見せない |
 | 管理処理を `/opt/site-admin` に置く | 公開サイトと操作系を分ける |
 | 秘密情報を `secrets/` に置く | Git と `public_html` に鍵を入れない |
+| Deploy key をホストごとにする | そのサイトの Git だけを読める。clone の前に GitHub へ公開鍵を登録する |
 | フロントに WP / PHP を置かない | 公開面を静的ファイルだけにし、WP の脆弱性と PHP 保守をバックエンドへ閉じる |
 | WP をサイトごとのコンテナにする | 1 サイトの不具合を隣へ広げにくくする |
 | DB は共有し、DB とユーザだけ分ける | サイト数分の DB プロセスでメモリが尽きないようにする |

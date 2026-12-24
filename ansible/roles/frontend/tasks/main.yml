@@ -96,6 +96,23 @@
     state: directory
     mode: "0700"
 
+- name: root の SSH ディレクトリ
+  ansible.builtin.file:
+    path: /root/.ssh
+    state: directory
+    mode: "0700"
+
+- name: GitHub のホスト鍵
+  ansible.builtin.shell: |
+    set -euo pipefail
+    touch /root/.ssh/known_hosts
+    chmod 644 /root/.ssh/known_hosts
+    if ! grep -q "github.com" /root/.ssh/known_hosts; then
+      ssh-keyscan -t ed25519,rsa github.com >> /root/.ssh/known_hosts
+    fi
+  args:
+    executable: /bin/bash
+
 - name: Apache 起動
   ansible.builtin.service:
     name: apache2

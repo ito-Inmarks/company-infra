@@ -53,10 +53,60 @@ def apache_enable(cfg: dict, host: str, dry_run: bool) -> None:
     run(["systemctl", "reload", "apache2"])
 
 
+def repo_needs_deploy_key(repo: str) -> bool:
+    value = repo.strip()
+    return value.startswith("git@") or value.startswith("ssh://")
+
+
+def git_ssh_env(key_file: Path) -> dict:
+    env = os.environ.copy()
+    env["GIT_SSH_COMMAND"] = (
+        f"ssh -i {key_file} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+    )
+    return env
+
+
+def deploy_key_path(secrets_dir: Path, override: str | None) -> Path:
+    if override:
+        return Path(override)
+    return secrets_dir / "deploy_key"
+
+
+def generate_deploy_key(host: str, key_file: Path) -> str:
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    if not key_file.exists():
+        run(
+            [
+                "ssh-keygen",
+                "-t",
+                "ed25519",
+                "-f",
+                str(key_file),
+                "-N",
+                "",
+                "-C",
+                f"site-admin {host}",
+            ]
+        )
+        os.chmod(key_file, 0o600)
+    pub = Path(str(key_file) + ".pub")
+    if not pub.exists():
+        raise SystemExit(f"公開鍵がありません: {pub}")
+    return pub.read_text(encoding="utf-8").strip()
+
+
+def print_deploy_key_registration(host: str, repo: str, public_key: str) -> None:
+    print(f"host={host}")
+    print(f"repo={repo}")
+    print(f"deploy_key_pub={public_key}")
+    print("GitHub の対象リポジトリへ、この公開鍵を読み取り専用の Deploy key として登録してください")
+    print("登録後にサイト作成を続けると clone できます")
+
+
 def git_clone(repo: str, dest: Path, key_file: Path | None) -> None:
     env = os.environ.copy()
     if key_file and key_file.exists():
-        env["GIT_SSH_COMMAND"] = f"ssh -i {key_file} -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+        env = git_ssh_env(key_file)
     dest.parent.mkdir(parents=True, exist_ok=True)
     result = __import__("subprocess").run(
         ["git", "clone", "--branch", "main", "--single-branch", repo, str(dest)],
@@ -87,6 +137,23 @@ def request_wp(cfg: dict, payload: dict) -> dict:
         raise SystemExit(f"WP 作成に失敗しました: {exc.code} {body}") from exc
 
 
+def cmd_prepare(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    host = validate_host(args.host)
+    secrets_dir = site_dir(cfg, host) / "secrets"
+    ensure_dir(site_dir(cfg, host))
+    ensure_dir(secrets_dir, 0o700)
+    write_secret(secrets_dir / "repo", args.repo)
+
+    if not repo_needs_deploy_key(args.repo):
+        print(f"host={host}")
+        print("この Git は Deploy key なしで clone できます")
+        return
+
+    public_key = generate_deploy_key(host, deploy_key_path(secrets_dir, args.deploy_key))
+    print_deploy_key_registration(host, args.repo, public_key)
+
+
 def cmd_create(args: argparse.Namespace) -> None:
     cfg = load_config()
     host = validate_host(args.host)
@@ -100,7 +167,18 @@ def cmd_create(args: argparse.Namespace) -> None:
 
     ensure_dir(base)
     ensure_dir(secrets_dir, 0o700)
-    git_clone(args.repo, repo_dir, Path(args.deploy_key) if args.deploy_key else None)
+    write_secret(secrets_dir / "repo", args.repo)
+
+    key_file = None
+    if repo_needs_deploy_key(args.repo):
+        key_file = deploy_key_path(secrets_dir, args.deploy_key)
+        if not key_file.exists():
+            public_key = generate_deploy_key(host, key_file)
+            print_deploy_key_registration(host, args.repo, public_key)
+            raise SystemExit(2)
+        git_clone(args.repo, repo_dir, key_file)
+    else:
+        git_clone(args.repo, repo_dir, Path(args.deploy_key) if args.deploy_key else None)
 
     if not public_html.is_dir():
         raise SystemExit("public_html がありません。main に完成品を置いてください")
@@ -181,8 +259,10 @@ def cmd_pull(args: argparse.Namespace) -> None:
     if branch != "main":
         raise SystemExit("本番相当の作業ツリーは main 以外を許可しません")
 
-    run(["git", "fetch", "origin", "main"], cwd=repo_dir)
-    run(["git", "pull", "--ff-only", "origin", "main"], cwd=repo_dir)
+    key_file = site_dir(cfg, host) / "secrets" / "deploy_key"
+    env = git_ssh_env(key_file) if key_file.exists() else None
+    run(["git", "fetch", "origin", "main"], cwd=repo_dir, env=env)
+    run(["git", "pull", "--ff-only", "origin", "main"], cwd=repo_dir, env=env)
     log_event(Path("/var/log/site-admin"), {"action": "pull", "host": host})
     print(f"pulled {host}")
 
@@ -190,6 +270,12 @@ def cmd_pull(args: argparse.Namespace) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="フロントサーバ全体のサイト操作")
     sub = parser.add_subparsers(dest="command", required=True)
+
+    prepare = sub.add_parser("prepare", help="Deploy key を作り、公開鍵を出す")
+    prepare.add_argument("--host", required=True)
+    prepare.add_argument("--repo", required=True)
+    prepare.add_argument("--deploy-key")
+    prepare.set_defaults(func=cmd_prepare)
 
     create = sub.add_parser("create", help="サイトを作成する")
     create.add_argument("--host", required=True)
@@ -213,7 +299,7 @@ def main() -> None:
     try:
         args.func(args)
     except SystemExit as exc:
-        if exc.code not in (0, None) and not getattr(args, "dry_run", False):
+        if exc.code not in (0, 2, None) and not getattr(args, "dry_run", False):
             try:
                 notify_failure(
                     f"site-admin {args.command} に失敗しました",

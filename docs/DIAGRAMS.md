@@ -120,6 +120,8 @@ flowchart TB
   owner["各担当<br/>手元でビルド"]
   repo["GitHub main"]
   admin["サイト作成"]
+  key["ホスト用 Deploy key を作る"]
+  register["GitHub へ公開鍵を登録"]
   clone["clone"]
   mount["public_html だけ公開"]
   check{"WP を作る?"}
@@ -128,11 +130,13 @@ flowchart TB
   basic["Basic 認証"]
   done["REST / uploads / ログインURL を確認"]
 
-  owner --> repo --> admin --> clone --> mount --> check
+  owner --> repo --> admin --> key --> register --> clone --> mount --> check
   check -->|"いいえ"| basic
   check -->|"はい"| wpcreate --> proxy --> basic
   basic --> done
 ```
+
+Deploy key はホストごとです。公開鍵を GitHub へ登録するまで clone しません。
 
 ## 6. フロントの階層
 
@@ -147,6 +151,7 @@ flowchart TB
   secrets/
     htpasswd
     deploy_key
+    deploy_key.pub
     login_path
 /etc/apache2/sites-available/{host}.conf
 ```

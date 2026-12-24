@@ -12,7 +12,7 @@
 
 WP は脆弱性が多く、PHP 保守も続くため、本来は microCMS のような外部サービスへ寄せる方がよいと考えています。切り替えられない案件に限り、WP をバックエンドへ隔離しています。詳細は [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) を見てください。
 
-サイト作成や pull は、本来管理画面から行います。人が指定するのはホスト名、Git、WP の有無などです。clone や WP 作成はサーバ側の定型処理です。コマンドは、同じ処理の中身を確認するための補足です。管理画面は、この定型処理が安定してから載せます。
+サイト作成や pull は、本来管理画面から行います。人が指定するのはホスト名、Git、WP の有無などです。GitHub の private リポジトリでは、clone の前にそのホストの Deploy key 公開鍵を登録します。clone や WP 作成はサーバ側の定型処理です。コマンドは、同じ処理の中身を確認するための補足です。管理画面は、この定型処理が安定してから載せます。
 
 ## ディレクトリ
 
@@ -37,7 +37,8 @@ examples/local/   手元確認用
 
 1. `ansible/inventory/stg.example.yml` をコピーして実 IP を書く
 2. stg のフロントとバックエンドへ Ansible を流す
-3. 管理画面でサイトを作る。指定するのはホスト名、Git、WP の有無
+3. 管理画面で Deploy key の公開鍵を出し、GitHub へ登録する
+4. 管理画面でサイトを作る。指定するのはホスト名、Git、WP の有無
 
 ```bash
 cp ansible/inventory/stg.example.yml ansible/inventory/stg.yml
