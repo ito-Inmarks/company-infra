@@ -8,3 +8,16 @@ python examples/local/dry_create.py
 ```
 
 成功すると、一時ディレクトリに clone 結果と VirtualHost の下書きが出ます。
+
+移管で WordPress を持てない相手へ渡すときは、公開 CPT を JSON へ書き出せます。
+
+Mac でも使えます。追加パッケージは不要です。
+
+```bash
+python3 examples/local/export_cpt_json.py \
+  --base https://hoge-site.com/wp \
+  --types posts,movie \
+  --out ./export
+```
+
+手順は [docs/TRANSFER.md](../../docs/TRANSFER.md) を見てください。

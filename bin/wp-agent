@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,6 +82,10 @@ def create_site(cfg: dict, payload: dict) -> dict:
     wp_content = site_root / "wp-content"
     for name in ("themes", "plugins", "uploads"):
         ensure_dir(wp_content / name)
+    theme_src = Path(cfg["templates_root"]) / "theme" / "company-headless"
+    theme_dest = wp_content / "themes" / "company-headless"
+    if theme_src.is_dir():
+        shutil.copytree(theme_src, theme_dest, dirs_exist_ok=True)
 
     ident = db_ident(host)
     db_name = f"wp_{ident}"[:64]

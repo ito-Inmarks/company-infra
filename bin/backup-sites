@@ -60,6 +60,10 @@ def main() -> None:
         if uploads.exists():
             with tarfile.open(dest / "uploads.tar.gz", "w:gz") as tar:
                 tar.add(uploads, arcname="uploads")
+        themes = site / "wp-content" / "themes"
+        if themes.exists():
+            with tarfile.open(dest / "themes.tar.gz", "w:gz") as tar:
+                tar.add(themes, arcname="themes")
 
 
 if __name__ == "__main__":

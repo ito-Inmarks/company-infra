@@ -1,0 +1,45 @@
+# CPT とタイマー機能
+
+フロントに PHP はありません。予約公開や、時刻で出し分ける表示など、タイマー機能が必要なものは WordPress の CPT を使います。公開フロントは `/wp/wp-json/` から取得します。
+
+## 置き場所
+
+CPT はプラグインではなく、そのサイトのテーマ `functions.php` で管理します。
+
+```text
+/srv/wp/{host}/wp-content/themes/company-headless/functions.php
+```
+
+理由:
+
+- ファイルを上げるだけで、そのサイトの CPT 設定になる
+- テキストなので、人も AI も読んで編集できる
+- プラグイン画面や独自管理画面に設定が隠れない
+
+サイトごとに CPT が違ってよいです。共通なのは「`functions.php` に書く」ことです。
+
+雛形は `templates/wp/theme/company-headless/functions.php` です。CPT は `show_in_rest` を付け、REST から取れるようにします。
+
+## 誰が触るか
+
+| 作業 | 担当 |
+| --- | --- |
+| CPT の追加、項目、予約の仕組み | 社内担当。`functions.php` を編集して上げる |
+| CPT の入稿、予約投稿 | クライアント。WP の編集者画面 |
+| 表示 | 公開フロントが REST を読む |
+
+WP 管理画面のテーマ編集は使いません。`DISALLOW_FILE_EDIT` があるためです。編集した `functions.php` を上げます。
+
+管理画面ができるまでの上げ先は、バックエンドのそのサイトのテーマディレクトリです。日常操作をコマンド前提にはしません。
+
+## 移管
+
+CPT を `functions.php` に書くのは、移管でも有利です。プラグイン画面の中だけにある設定と違い、ファイルとして一式に含められます。
+
+相手が WordPress を持てるなら、フロント、`functions.php`、DB、uploads の一式を渡して入れ直します。相手が WordPress を持てないなら、公開に必要な CPT を JSON で書き出し、フロントがその JSON を読む形へ切り替えます。その場合、タイマーの自動更新は移管時点で止まります。
+
+JSON の書き出し手順は [TRANSFER.md](TRANSFER.md) の「JSON で書き出す方法」を見てください。
+
+## 予約投稿との関係
+
+WP の予約投稿と、サーバ cron の `wp-cron.php` を使います。詳細は [OPERATIONS.md](OPERATIONS.md) を見てください。

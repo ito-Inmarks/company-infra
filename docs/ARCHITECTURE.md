@@ -11,6 +11,7 @@ WordPress は脆弱性が多く、PHP のバージョンアップに伴う保守
 分離の目的は次のとおりです。
 
 - 公開サイトは静的ファイルだけにし、フロントへ PHP を置かない
+- タイマー機能が必要なものは WP の CPT を使う。CPT はプラグインではなくテーマの `functions.php` で管理する
 - ブラウザからの記事 API、画像、WP 入稿は、公開ホストの `/wp/` をフロントが中継する
 - WP の待受と DB はバックエンドのプライベート網に置き、公開 IP では待ち受けない
 - PHP と WP の更新対象をバックエンドへ寄せ、保守箇所を限定する
@@ -70,7 +71,8 @@ stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追�
 - 予約投稿: サーバ cron で `wp-cron.php` を実行
 - 本番 Git: `main` の pull のみ。push 不可
 - ビルド: 各担当。完成品 `public_html` を `main` に置く。`.htaccess` を使う案件は `public_html` に含めて Git 管理する
-- バックアップ: 毎日、サイト単位、オブジェクトストレージ、7 日
+- バックアップ: 毎日、サイト単位、オブジェクトストレージ、7 日。中身は DB、uploads、themes
+- 移管: サイト単位でフロント、`functions.php`、DB、uploads を渡す。手順は [TRANSFER.md](TRANSFER.md)
 - SSH: 公開鍵を登録した人だけ
 - DNS: 登録はムームードメイン、運用は ConoHa DNS
 - PHP / WP / 証明書の更新手順: [OPERATIONS.md](OPERATIONS.md)

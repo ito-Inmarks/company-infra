@@ -165,6 +165,9 @@ Deploy key はホストごとです。公開鍵を GitHub へ登録するまで 
 /srv/wp/{host}/
   compose.yml
   wp-content/
+    themes/
+      company-headless/
+        functions.php
     uploads/
 /srv/db/                          共有 MariaDB
 /etc/cron.d/wp-cron

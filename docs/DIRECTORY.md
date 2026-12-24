@@ -32,6 +32,8 @@ VirtualHost の DocumentRoot は `repo/public_html` だけです。`/srv/sites/{
   compose.yml
   wp-content/
     themes/
+      company-headless/
+        functions.php           サイトごとの CPT。プラグインでは持たない
     plugins/
     uploads/
 /srv/db/                          共有 MariaDB
@@ -56,4 +58,5 @@ WP は脆弱性が多く、PHP のバージョンアップ保守も続きます�
 | WP をサイトごとのコンテナにする | 1 サイトの不具合を隣へ広げにくくする |
 | DB は共有し、DB とユーザだけ分ける | サイト数分の DB プロセスでメモリが尽きないようにする |
 | `wp-content` をボリュームにする | コンテナ再作成後も画像とテーマを残す |
+| CPT を `functions.php` に書く | ファイルを上げるだけで設定でき、AI も読んで編集できる |
 | バックエンドに画面を置かない | 操作入口をフロントに一本化する |
