@@ -182,4 +182,4 @@ stg   https://hoge-site.test.hoge.com/
       https://hoge-site.test.hoge.com/wp/...
 ```
 
-stg の DNS は初回だけ `*.test.hoge.com` を stg フロントへ向けます。どちらもドメイン直下なので `/assets` が使えます。
+stg の DNS は初回だけ `*.test.hoge.com` を stg フロントへ向けます。本番も stg も、ルート相対パス（`/` で始まる指定）が使えます。

@@ -33,7 +33,7 @@ WordPress は脆弱性が多く、PHP のバージョンアップに伴う保守
 | 本番 | `https://hoge-site.com/` | `https://hoge-site.com/wp/` |
 | stg | `https://hoge-site.test.hoge.com/` | `https://hoge-site.test.hoge.com/wp/` |
 
-stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追加時に DNS は触らない。ドメイン直下なので `/assets` がそのまま使える。
+stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追加時に DNS は触らない。本番も stg も、ルート相対パス（`/` で始まる指定）がそのまま使える。
 
 ## 通信
 
