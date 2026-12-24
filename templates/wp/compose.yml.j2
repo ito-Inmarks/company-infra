@@ -1,0 +1,41 @@
+services:
+  wp:
+    image: {{ wp_image }}
+    container_name: wp-{{ host_slug }}
+    restart: unless-stopped
+    mem_limit: {{ wp_mem_limit }}
+    environment:
+      WORDPRESS_DB_HOST: {{ db_host }}
+      WORDPRESS_DB_NAME: {{ db_name }}
+      WORDPRESS_DB_USER: {{ db_user }}
+      WORDPRESS_DB_PASSWORD: {{ db_password }}
+      WORDPRESS_TABLE_PREFIX: wp_
+      HEADLESS_FRONTEND_URL: {{ frontend_url }}
+      WP_HOME: {{ frontend_url }}/wp
+      WP_SITEURL: {{ frontend_url }}/wp
+      WP_LOGIN_PATH: {{ login_path }}
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_HOME', getenv('WP_HOME'));
+        define('WP_SITEURL', getenv('WP_SITEURL'));
+        define('DISALLOW_FILE_EDIT', true);
+        define('DISALLOW_FILE_MODS', true);
+        define('AUTOMATIC_UPDATER_DISABLED', true);
+      SMTP_HOST: {{ smtp_host }}
+      SMTP_PORT: "{{ smtp_port }}"
+      SMTP_USER: {{ smtp_user }}
+      SMTP_PASSWORD: {{ smtp_password }}
+      SMTP_SECURE: {{ smtp_secure }}
+      SMTP_FROM: {{ smtp_from }}
+      TZ: Asia/Tokyo
+    volumes:
+      - {{ wp_content_dir }}:/var/www/html/wp-content
+      - {{ mu_plugin_dir }}:/var/www/html/wp-content/mu-plugins:ro
+    ports:
+      - "{{ bind_ip }}:{{ wp_port }}:80"
+    networks:
+      - wp
+
+networks:
+  wp:
+    name: company-wp
+    external: true

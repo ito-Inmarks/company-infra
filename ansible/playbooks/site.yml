@@ -1,0 +1,29 @@
+- name: 共通設定
+  hosts: all
+  roles:
+    - common
+
+- name: フロント
+  hosts: frontend
+  roles:
+    - frontend
+
+- name: バックエンド
+  hosts: backend
+  roles:
+    - backend
+
+- name: フロントへ wp-agent トークンを渡す
+  hosts: frontend
+  tasks:
+    - name: バックエンドのトークンを読む
+      ansible.builtin.slurp:
+        src: /opt/wp-agent/token
+      delegate_to: "{{ groups['backend'][0] }}"
+      register: wp_agent_token
+
+    - name: フロントへ保存
+      ansible.builtin.copy:
+        dest: "{{ site_admin_root }}/secrets/wp-agent.token"
+        content: "{{ wp_agent_token.content | b64decode }}"
+        mode: "0600"

@@ -1,0 +1,174 @@
+# 構成図
+
+これまでの決定を図にまとめたものです。通常の訪問者が見るのは本番だけです。stg は社内確認とクライアント確認用で、Basic 認証の内側に閉じます。
+
+## 1. 全体構成
+
+```mermaid
+flowchart TB
+  subgraph dns [DNS]
+    mumu["ムームードメイン<br/>ドメイン登録"]
+    conohaDns["ConoHa DNS"]
+    mumu --> conohaDns
+  end
+
+  subgraph actors [利用者]
+    visitor["通常の訪問者"]
+    client["クライアント<br/>WP編集者"]
+    staff["社内担当<br/>許可IP"]
+  end
+
+  subgraph prod [本番]
+    prodFront["フロント VPS<br/>Apache / 静的配信 / site-admin"]
+    prodBack["バックエンド VPS<br/>サイトごとの WP<br/>共有 MariaDB"]
+    prodFront -->|"プライベート網<br/>/wp/ 中継"| prodBack
+  end
+
+  subgraph stg [ステージング]
+    stgFront["フロント VPS"]
+    stgBack["バックエンド VPS"]
+    stgFront -->|"プライベート網<br/>/wp/ 中継"| stgBack
+  end
+
+  mail["ConoHa メールサーバー"]
+  backup["オブジェクトストレージ"]
+  git["GitHub main<br/>public_html 完成品"]
+
+  conohaDns -->|"hoge-site.com"| prodFront
+  conohaDns -->|"*.test.hoge.com"| stgFront
+  visitor --> prodFront
+  client -->|"ランダムなログインURL"| prodFront
+  client -->|"確認用"| stgFront
+  staff --> prodFront
+  staff --> stgFront
+  git -->|"pull のみ"| prodFront
+  git -->|"pull のみ"| stgFront
+  prodBack --> mail
+  stgBack --> mail
+  prodBack --> backup
+  stgBack --> backup
+```
+
+## 2. 誰がどこを見るか
+
+```mermaid
+flowchart LR
+  visitor["通常の訪問者"]
+  client["クライアント"]
+  staff["社内担当"]
+
+  prod["本番サイト<br/>hoge-site.com"]
+  wp["WP入稿<br/>ランダムURL"]
+  stg["stg<br/>hoge-site.test.hoge.com"]
+  admin["site-admin<br/>サーバ全体で1つ"]
+
+  visitor --> prod
+  client --> wp
+  client --> stg
+  staff --> admin
+  staff --> stg
+  staff --> prod
+```
+
+通常の訪問者は stg、管理操作、WP、バックエンドを見ません。
+
+## 3. 本番の公開と API 中継
+
+```mermaid
+flowchart LR
+  browser["訪問者ブラウザ"]
+  apache["本番フロント Apache"]
+  files["public_html"]
+  wp["対象サイトの WP"]
+  db["そのサイト専用 DB"]
+
+  browser -->|"https://hoge-site.com/"| apache
+  apache -->|"静的ファイル"| files
+  browser -->|"/wp/wp-json/<br/>/wp/wp-content/uploads/<br/>ランダムログインURL"| apache
+  apache -->|"VPC 内のみ"| wp
+  wp --> db
+```
+
+ブラウザから見える入口は公開ドメインだけです。ニュース更新後の pull は不要です。
+
+## 4. VirtualHost の振り分け
+
+```mermaid
+flowchart TB
+  req["hoge-site.com へのアクセス"]
+  vhost["hoge-site.com.conf"]
+  static["/srv/sites/hoge-site.com/repo/public_html"]
+  wp["バックエンドの対象 WP"]
+
+  req --> vhost
+  vhost -->|"/ や /assets/"| static
+  vhost -->|"/wp/"| wp
+```
+
+`/srv/sites/hoge-site.com/` 全体は公開しません。`.git`、ソース、鍵、htpasswd は DocumentRoot の外です。
+
+## 5. サイト作成
+
+```mermaid
+flowchart TB
+  owner["各担当<br/>手元でビルド"]
+  repo["GitHub main"]
+  admin["site-admin"]
+  clone["clone"]
+  mount["public_html だけ公開"]
+  check{"WP を作る?"}
+  wpcreate["wp-agent へ作成指示"]
+  proxy["/wp/ 中継を追加"]
+  basic["Basic 認証"]
+  done["REST / uploads / ログインURL を確認"]
+
+  owner --> repo --> admin --> clone --> mount --> check
+  check -->|"いいえ"| basic
+  check -->|"はい"| wpcreate --> proxy --> basic
+  basic --> done
+```
+
+## 6. フロントの階層
+
+```text
+/opt/site-admin/                  サーバ全体の操作。サイトごとではない
+/srv/sites/{host}/
+  repo/                           Git clone 全体
+    .git/
+    public_html/                  公開する完成品
+      assets/
+      .htaccess
+  secrets/
+    htpasswd
+    deploy_key
+    login_path
+/etc/apache2/sites-available/{host}.conf
+```
+
+`{host}` は本番なら `hoge-site.com`、stg なら `hoge-site.test.hoge.com`。
+
+## 7. バックエンドの階層
+
+```text
+/opt/wp-agent/                    画面なしの内部受け口
+/srv/wp/{host}/
+  compose.yml
+  wp-content/
+    uploads/
+/srv/db/                          共有 MariaDB
+/etc/cron.d/wp-cron
+```
+
+## 8. URL
+
+```text
+本番  https://hoge-site.com/
+      https://hoge-site.com/assets/...
+      https://hoge-site.com/wp/...
+
+stg   https://hoge-site.test.hoge.com/
+      https://hoge-site.test.hoge.com/assets/...
+      https://hoge-site.test.hoge.com/wp/...
+```
+
+stg の DNS は初回だけ `*.test.hoge.com` を stg フロントへ向けます。どちらもドメイン直下なので `/assets` が使えます。

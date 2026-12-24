@@ -1,0 +1,118 @@
+- name: Docker と MariaDB 操作用パッケージ
+  ansible.builtin.apt:
+    name:
+      - docker.io
+      - docker-compose-v2
+      - mariadb-client
+    state: present
+    update_cache: true
+
+- name: Docker 起動
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
+
+- name: バックエンド用ディレクトリ
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - /opt/wp-agent
+    - "{{ backend_wp_root }}"
+    - "{{ backend_db_root }}"
+    - /opt/wp-agent/mu-plugins
+
+- name: company-wp ネットワーク
+  ansible.builtin.command: docker network create company-wp
+  register: wp_network
+  failed_when: wp_network.rc not in [0, 1]
+  changed_when: wp_network.rc == 0
+
+- name: mu-plugin を配置
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/wp/mu-plugins/"
+    dest: /opt/wp-agent/mu-plugins/
+
+- name: WP テンプレートを配置
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/wp/"
+    dest: /opt/wp-agent/templates/
+
+- name: MariaDB compose を配置
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/wp/mariadb-compose.yml"
+    dest: /opt/wp-agent/mariadb-compose.yml
+
+- name: MariaDB root パスワード
+  ansible.builtin.shell: |
+    if [ ! -f /opt/wp-agent/mariadb.env ]; then
+      umask 077
+      echo "MARIADB_ROOT_PASSWORD=$(openssl rand -hex 24)" > /opt/wp-agent/mariadb.env
+    fi
+  args:
+    creates: /opt/wp-agent/mariadb.env
+
+- name: MariaDB 起動
+  ansible.builtin.command: docker compose --env-file /opt/wp-agent/mariadb.env -f /opt/wp-agent/mariadb-compose.yml up -d
+  args:
+    chdir: /opt/wp-agent
+
+- name: wp-agent を配置
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../bin/"
+    dest: /opt/wp-agent/
+    mode: "0755"
+
+- name: wp-agent トークン
+  ansible.builtin.shell: |
+    if [ ! -f /opt/wp-agent/token ]; then
+      umask 077
+      openssl rand -hex 32 > /opt/wp-agent/token
+    fi
+  args:
+    creates: /opt/wp-agent/token
+
+- name: wp-agent 設定
+  ansible.builtin.copy:
+    dest: /opt/wp-agent/config.yml
+    mode: "0640"
+    content: |
+      env_name: {{ env_name }}
+      role: backend
+      wp_root: {{ backend_wp_root }}
+      templates_root: /opt/wp-agent/templates
+      mu_plugin_dir: /opt/wp-agent/mu-plugins
+      bind_ip: {{ private_ip }}
+      frontend_private_ip: {{ frontend_private_ip }}
+      wp_image: {{ wp_image }}
+      wp_mem_limit: {{ wp_mem_limit }}
+      db_host: company-mariadb
+      token_file: /opt/wp-agent/token
+      port_start: 8100
+      mariadb_env: /opt/wp-agent/mariadb.env
+
+- name: wp-agent systemd
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/wp-agent.service
+    content: |
+      [Unit]
+      Description: company wp-agent
+      After: network.target docker.service
+
+      [Service]
+      Type: simple
+      ExecStart: /usr/bin/python3 /opt/wp-agent/wp-agent
+      Restart: always
+      User: root
+
+      [Install]
+      WantedBy: multi-user.target
+
+- name: wp-agent 起動
+  ansible.builtin.systemd:
+    name: wp-agent
+    state: started
+    enabled: true
+    daemon_reload: true

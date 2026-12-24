@@ -1,0 +1,19 @@
+# secrets / local inventory
+ansible/inventory/*.yml
+!ansible/inventory/*.example.yml
+ansible/group_vars/**/vault.yml
+**/.vault_pass
+**/*.pem
+**/*.key
+**/htpasswd
+**/deploy_key
+**/.env
+!**/.env.example
+
+# local cursor
+.cursor/rules/local.mdc
+
+# runtime
+*.retry
+__pycache__/
+.venv/

@@ -1,0 +1,8 @@
+timezone: Asia/Tokyo
+site_admin_root: /opt/site-admin
+frontend_sites_root: /srv/sites
+backend_wp_root: /srv/wp
+backend_db_root: /srv/db
+wp_image: wordpress:6.7-php8.3-apache
+wp_mem_limit: 256m
+backup_keep_days: 7

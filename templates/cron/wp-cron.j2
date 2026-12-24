@@ -1,0 +1,6 @@
+# 予約投稿用。アクセスが無くても Asia/Tokyo で公開されるようにする
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+{% for site in wp_sites %}
+*/5 * * * * root curl -fsS -o /dev/null http://{{ site.bind_ip }}:{{ site.wp_port }}/wp-cron.php?doing_wp_cron >/dev/null 2>&1
+{% endfor %}

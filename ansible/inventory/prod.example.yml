@@ -1,0 +1,18 @@
+all:
+  vars:
+    ansible_user: root
+    env_name: prod
+    company_domain: hoge.com
+    staging_parent_host: test.hoge.com
+  children:
+    frontend:
+      hosts:
+        prod-frontend:
+          ansible_host: 203.0.113.30
+          private_ip: 10.0.1.10
+    backend:
+      hosts:
+        prod-backend:
+          ansible_host: 203.0.113.40
+          private_ip: 10.0.1.20
+          frontend_private_ip: 10.0.1.10

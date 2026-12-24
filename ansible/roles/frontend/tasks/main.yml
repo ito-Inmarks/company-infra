@@ -1,0 +1,77 @@
+- name: Apache と補助パッケージ
+  ansible.builtin.apt:
+    name:
+      - apache2
+      - apache2-utils
+      - certbot
+      - python3-certbot-apache
+    state: present
+    update_cache: true
+
+- name: Apache モジュール
+  ansible.builtin.command: "a2enmod {{ item }}"
+  loop:
+    - rewrite
+    - headers
+    - ssl
+    - proxy
+    - proxy_http
+  register: apache_mods
+  changed_when: true
+  notify: apache reload
+
+- name: フロント用ディレクトリ
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ site_admin_root }}"
+    - "{{ frontend_sites_root }}"
+    - /var/www/acme
+
+- name: site-admin 本体を配置
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../bin/"
+    dest: "{{ site_admin_root }}/"
+    mode: "0755"
+
+- name: テンプレートを配置
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/"
+    dest: "{{ site_admin_root }}/templates/"
+
+- name: site-admin コマンド
+  ansible.builtin.file:
+    src: "{{ site_admin_root }}/site-admin"
+    dest: /usr/local/bin/site-admin
+    state: link
+
+- name: フロント設定
+  ansible.builtin.copy:
+    dest: "{{ site_admin_root }}/config.yml"
+    mode: "0640"
+    content: |
+      env_name: {{ env_name }}
+      role: frontend
+      sites_root: {{ frontend_sites_root }}
+      templates_root: {{ site_admin_root }}/templates
+      backend_agent_url: http://{{ hostvars[groups['backend'][0]].private_ip }}:9080
+      backend_agent_token_file: {{ site_admin_root }}/secrets/wp-agent.token
+      acme_root: /var/www/acme
+      apache_sites_available: /etc/apache2/sites-available
+      apache_sites_enabled: /etc/apache2/sites-enabled
+
+- name: 秘密ディレクトリ
+  ansible.builtin.file:
+    path: "{{ site_admin_root }}/secrets"
+    state: directory
+    mode: "0700"
+
+- name: Apache 起動
+  ansible.builtin.service:
+    name: apache2
+    state: started
+    enabled: true

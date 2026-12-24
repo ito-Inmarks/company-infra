@@ -1,0 +1,24 @@
+services:
+  db:
+    image: mariadb:11
+    container_name: company-mariadb
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD}
+    volumes:
+      - /srv/db:/var/lib/mysql
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --max-connections=100
+      - --innodb-buffer-pool-size=128M
+    ports:
+      - "127.0.0.1:3306:3306"
+    networks:
+      - wp
+
+networks:
+  wp:
+    name: company-wp
+    external: true

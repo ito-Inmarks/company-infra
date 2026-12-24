@@ -1,0 +1,25 @@
+- name: タイムゾーンを Asia/Tokyo にする
+  ansible.builtin.timezone:
+    name: "{{ timezone }}"
+
+- name: 共通パッケージ
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - curl
+      - git
+      - python3
+      - python3-venv
+      - python3-jinja2
+      - python3-yaml
+      - unattended-upgrades
+    state: present
+    update_cache: true
+
+- name: 操作ログディレクトリ
+  ansible.builtin.file:
+    path: /var/log/site-admin
+    state: directory
+    owner: root
+    group: root
+    mode: "0750"
