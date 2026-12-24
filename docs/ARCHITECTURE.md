@@ -11,7 +11,7 @@ WordPress は脆弱性が多く、PHP のバージョンアップに伴う保守
 分離の目的は次のとおりです。
 
 - 公開サイトは静的ファイルだけにし、フロントへ PHP を置かない
-- タイマー機能が必要なものは WP の CPT を使う。CPT はプラグインではなくテーマの `functions.php` で管理する
+- どうしてもタイマー機能が必要なものは WP の CPT を使う。CPT はプラグインではなくテーマの `functions.php` で管理する
 - ブラウザからの記事 API、画像、WP 入稿は、公開ホストの `/wp/` をフロントが中継する
 - 公開 REST はフロントでキャッシュし、WP 更新時に捨てる。詳細は [CACHE.md](CACHE.md)
 - WP の待受と DB はバックエンドのプライベート網に置き、公開 IP では待ち受けない
@@ -34,10 +34,10 @@ WordPress は脆弱性が多く、PHP のバージョンアップに伴う保守
 
 ## URL
 
-| 環境 | 公開 | WP / API |
-| --- | --- | --- |
-| 本番 | `https://hoge-site.com/` | `https://hoge-site.com/wp/` |
-| stg | `https://hoge-site.test.hoge.com/` | `https://hoge-site.test.hoge.com/wp/` |
+| 環境 | 公開                               | WP / API                              |
+| ---- | ---------------------------------- | ------------------------------------- |
+| 本番 | `https://hoge-site.com/`           | `https://hoge-site.com/wp/`           |
+| stg  | `https://hoge-site.test.hoge.com/` | `https://hoge-site.test.hoge.com/wp/` |
 
 stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追加時に DNS は触らない。本番も stg も、ルート相対パス（`/` で始まる指定）がそのまま使える。
 
@@ -59,12 +59,12 @@ stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追�
 
 ## サーバ
 
-| 場所 | 置くもの | 置かないもの |
-| --- | --- | --- |
-| フロント | Apache、静的ファイル、`/wp/` 中継、site-admin | Node.js、WP、DB |
-| バックエンド | サイトごとの WP、共有 MariaDB、wp-agent | 公開用の静的サイト |
-| メールサーバー | WP 送信用 SMTP | サイトごとの受信箱 |
-| オブジェクトストレージ | DB + uploads の日次バックアップ | 公開サイト本体 |
+| 場所                   | 置くもの                                      | 置かないもの       |
+| ---------------------- | --------------------------------------------- | ------------------ |
+| フロント               | Apache、静的ファイル、`/wp/` 中継、site-admin | Node.js、WP、DB    |
+| バックエンド           | サイトごとの WP、共有 MariaDB、wp-agent       | 公開用の静的サイト |
+| メールサーバー         | WP 送信用 SMTP                                | サイトごとの受信箱 |
+| オブジェクトストレージ | DB + uploads の日次バックアップ               | 公開サイト本体     |
 
 ## 決めた運用値
 
