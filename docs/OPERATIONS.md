@@ -4,24 +4,21 @@
 
 ## サイト作成
 
-```bash
-site-admin create \
-  --host hoge-site.test.hoge.com \
-  --repo git@github.com:example/hoge-site.git \
-  --with-wp
-```
+社内担当は管理画面で、ホスト名、Git、WP の有無を指定します。サーバ側の定型処理が、clone、`public_html` 公開、Basic 認証、必要なら WP と `/wp/` 中継まで行います。
 
 作成直後は Basic 認証あり。完了条件は、静的表示、`/assets`、`/wp/wp-json/`、uploads、ランダムログイン URL、証明書です。証明書取得に失敗したら、作成成功にしません。
+
+同じ処理のコマンドと、そのコマンドが行うことは [ADMIN.md](ADMIN.md) の補足にあります。
 
 ## コンテンツ更新
 
 | 変更 | 操作 |
 | --- | --- |
 | ニュース、予約投稿、WP 画像 | クライアントが WP で更新。pull 不要 |
-| HTML / CSS / JS | 担当が `public_html` を `main` に入れる。`site-admin pull --host ...` |
+| HTML / CSS / JS | 担当が `public_html` を `main` に入れる。管理画面で対象ホストを指定して pull する |
 | 緊急 | SFTP。事後に Git へ戻す |
 
-`site-admin pull` は `git pull --ff-only origin main` だけです。作業ツリーが汚れていれば失敗します。
+pull の中身は `git pull --ff-only origin main` だけです。作業ツリーが汚れていれば失敗します。コマンドの補足は [ADMIN.md](ADMIN.md) にあります。
 
 クライアントは編集者です。WP 管理画面からコア、プラグイン、テーマは更新しません。
 
@@ -83,7 +80,7 @@ Basic 認証中でも、`/.well-known/acme-challenge/` は認証除外です。�
 
 ## 公開
 
-本番の Basic 認証を外す操作は、公開判断のあとです。stg は外しません。
+本番の Basic 認証を外す操作は、公開判断のあと、管理画面で行います。stg は外しません。
 
 ## まだ自動化していないもの
 
@@ -92,4 +89,5 @@ Basic 認証中でも、`/.well-known/acme-challenge/` は認証除外です。�
 - ムームードメインのネームサーバー変更
 - 既存ドメインの MX 移設
 - 証明書の初回取得
-- `wp_image` 更新後の一括載せ替えコマンド
+- `wp_image` 更新後の一括載せ替え
+- 管理画面

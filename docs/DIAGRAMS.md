@@ -63,7 +63,7 @@ flowchart LR
   prod["本番サイト<br/>hoge-site.com"]
   wp["WP入稿<br/>ランダムURL"]
   stg["stg<br/>hoge-site.test.hoge.com"]
-  admin["site-admin<br/>サーバ全体で1つ"]
+  admin["サイト作成 / pull<br/>社内の操作"]
 
   visitor --> prod
   client --> prod
@@ -119,7 +119,7 @@ flowchart TB
 flowchart TB
   owner["各担当<br/>手元でビルド"]
   repo["GitHub main"]
-  admin["site-admin"]
+  admin["サイト作成"]
   clone["clone"]
   mount["public_html だけ公開"]
   check{"WP を作る?"}

@@ -12,7 +12,7 @@
 
 WP は脆弱性が多く、PHP 保守も続くため、本来は microCMS のような外部サービスへ寄せる方がよいと考えています。切り替えられない案件に限り、WP をバックエンドへ隔離しています。詳細は [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) を見てください。
 
-管理画面は、この定型処理が安定してから載せます。最初は `site-admin` コマンドで動かします。
+サイト作成や pull は、本来管理画面から行います。人が指定するのはホスト名、Git、WP の有無などです。clone や WP 作成はサーバ側の定型処理です。コマンドは、同じ処理の中身を確認するための補足です。管理画面は、この定型処理が安定してから載せます。
 
 ## ディレクトリ
 
@@ -29,6 +29,7 @@ examples/local/   手元確認用
 - 図のまとめ: [docs/DIAGRAMS.md](docs/DIAGRAMS.md)
 - 構成: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - 階層と理由: [docs/DIRECTORY.md](docs/DIRECTORY.md)
+- 管理画面の操作と、コマンドの補足: [docs/ADMIN.md](docs/ADMIN.md)
 - 運用、PHP / WP / 証明書の更新: [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - Chatwork 通知: [docs/NOTIFY.md](docs/NOTIFY.md)
 
@@ -36,21 +37,23 @@ examples/local/   手元確認用
 
 1. `ansible/inventory/stg.example.yml` をコピーして実 IP を書く
 2. stg のフロントとバックエンドへ Ansible を流す
-3. フロントで `site-admin create` を実行する
+3. 管理画面でサイトを作る。指定するのはホスト名、Git、WP の有無
 
 ```bash
 cp ansible/inventory/stg.example.yml ansible/inventory/stg.yml
 ansible-galaxy collection install -r ansible/requirements.yml
 ansible-playbook -i ansible/inventory/stg.yml ansible/playbooks/site.yml
-
-# フロントサーバ上
-site-admin create \
-  --host hoge-site.test.hoge.com \
-  --repo git@github.com:example/hoge-site.git \
-  --with-wp
 ```
 
-本番はホスト名が `hoge-site.com` になるだけで、同じコマンドです。
+サイト作成の指定例:
+
+- ホスト名: `hoge-site.test.hoge.com`
+- Git: `git@github.com:example/hoge-site.git`
+- WP: 作る
+
+本番はホスト名が `hoge-site.com` になるだけで、指定項目は同じです。
+
+操作の正本は [docs/ADMIN.md](docs/ADMIN.md) です。コマンドは補足として、同じ文書に処理内容を書いています。作成時に自動生成するものは [docs/SITE_CREATE.md](docs/SITE_CREATE.md) を見てください。
 
 ## まだ手作業のもの
 

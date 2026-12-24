@@ -44,10 +44,21 @@ token_file: /opt/site-admin/secrets/chatwork.token
 
 ## 手動確認
 
+通知設定の確認用です。日常の画面操作ではありません。
+
 ```bash
 notify-chatwork --message "[infra] 通知テスト"
 ```
 
+このコマンドは、設定したルームへ指定メッセージを 1 通送ります。
+
 ## 証明書更新
 
-cron は `certbot renew` を直接叩かず、`certbot-renew` を使います。更新に失敗したら Chatwork へ送ります。
+毎日の自動処理です。管理画面の操作ではありません。
+
+```bash
+certbot-renew
+```
+
+このコマンドは `certbot renew` を実行し、失敗したら Chatwork へ送ります。cron も同じコマンドを使います。
+
