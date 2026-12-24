@@ -37,6 +37,7 @@ flowchart TB
   conohaDns -->|"hoge-site.com"| prodFront
   conohaDns -->|"*.test.hoge.com"| stgFront
   visitor --> prodFront
+  client -->|"公開サイト"| prodFront
   client -->|"ランダムなログインURL"| prodFront
   client -->|"確認用"| stgFront
   staff --> prodFront
@@ -63,6 +64,7 @@ flowchart LR
   admin["site-admin<br/>サーバ全体で1つ"]
 
   visitor --> prod
+  client --> prod
   client --> wp
   client --> stg
   staff --> admin
@@ -70,26 +72,28 @@ flowchart LR
   staff --> prod
 ```
 
-通常の訪問者は stg、管理操作、WP、バックエンドを見ません。
+クライアントも本番サイトを見ます。通常の訪問者とクライアントは、stg を一般公開としては見ません。管理操作、バックエンド、DB は社内だけです。
 
 ## 3. 本番の公開と API 中継
 
 ```mermaid
 flowchart LR
-  browser["訪問者ブラウザ"]
+  visitor["通常の訪問者"]
+  client["クライアント"]
   apache["本番フロント Apache"]
   files["public_html"]
   wp["対象サイトの WP"]
   db["そのサイト専用 DB"]
 
-  browser -->|"https://hoge-site.com/"| apache
+  visitor -->|"https://hoge-site.com/<br/>/assets"| apache
+  visitor -->|"/wp/wp-json/<br/>/wp/wp-content/uploads/"| apache
+  client -->|"ランダムなログインURL"| apache
   apache -->|"静的ファイル"| files
-  browser -->|"/wp/wp-json/<br/>/wp/wp-content/uploads/<br/>ランダムログインURL"| apache
   apache -->|"VPC 内のみ"| wp
   wp --> db
 ```
 
-ブラウザから見える入口は公開ドメインだけです。ニュース更新後の pull は不要です。
+通常の訪問者が使う WP 側の入口は、公開記事の JSON と画像だけです。ログイン URL はクライアント入稿用で、訪問者向けの導線には出しません。ニュース更新後の pull は不要です。
 
 ## 4. VirtualHost の振り分け
 
