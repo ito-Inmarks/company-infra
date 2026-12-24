@@ -36,9 +36,9 @@ WP 管理画面のテーマ編集は使いません。`DISALLOW_FILE_EDIT` が�
 
 CPT を `functions.php` に書くのは、移管でも有利です。プラグイン画面の中だけにある設定と違い、ファイルとして一式に含められます。
 
-相手が WordPress を持てるなら、フロント、`functions.php`、DB、uploads の一式を渡して入れ直します。相手が WordPress を持てないなら、公開に必要な CPT を JSON で書き出し、フロントがその JSON を読む形へ切り替えます。その場合、タイマーの自動更新は移管時点で止まります。
+相手が WordPress を持てるなら、フロント、`functions.php`、DB、uploads の一式を渡して入れ直します。相手が WordPress を持てないなら、oisinbo の SSG を参考に静的化し、フロントが `data/static.json` を読む形へ切り替えます。その場合、タイマーの自動更新は移管時点で止まります。
 
-JSON の書き出し手順は [TRANSFER.md](TRANSFER.md) の「JSON で書き出す方法」を見てください。
+静的化の手順は [TRANSFER.md](TRANSFER.md) の「WP を持てない相手へ渡す静的化」を見てください。
 
 ## 予約投稿との関係
 
