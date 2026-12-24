@@ -1,5 +1,6 @@
 {# 公開するのは public_html だけ。/wp/ は .htaccess 側でバックエンドへ中継する。 #}
 {# Basic 認証も .htaccess に置く。緊急時は SFTP でコメントアウトでき、再読み込みは不要。 #}
+{# 公開 REST はキャッシュし、WP 更新時に捨てる。 #}
 <VirtualHost *:80>
     ServerName {{ host }}
     DocumentRoot {{ document_root }}
@@ -19,6 +20,14 @@
 {% if with_wp %}
     ProxyPreserveHost On
     ProxyPassReverse /wp/ {{ wp_upstream }}/
+
+    <Location "/wp/wp-json/">
+        CacheEnable disk
+        CacheHeader On
+    </Location>
+    <Location "/wp/wp-admin/">
+        CacheDisable On
+    </Location>
 {% endif %}
 
     ErrorLog ${APACHE_LOG_DIR}/{{ host }}-error.log

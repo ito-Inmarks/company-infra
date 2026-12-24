@@ -91,7 +91,7 @@ flowchart LR
   visitor -->|"/wp/wp-json/<br/>/wp/wp-content/uploads/"| apache
   client -->|"ランダムなログインURL"| apache
   apache -->|"静的ファイル"| files
-  apache -->|"VPC 内のみ"| wp
+  apache -->|"キャッシュが無ければ VPC 内のみ"| wp
   wp --> db
 ```
 

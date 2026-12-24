@@ -106,6 +106,8 @@
       token_file: /opt/wp-agent/token
       port_start: 8100
       mariadb_env: /opt/wp-agent/mariadb.env
+      cache_purge_url: http://{{ frontend_private_ip }}:9081/purge
+      cache_purge_token_file: /opt/wp-agent/secrets/cache-purge.token
 
 - name: wp-agent systemd
   ansible.builtin.copy:

@@ -79,6 +79,7 @@ def main() -> None:
         "public_html",
         "AllowOverride All",
         "ProxyPassReverse /wp/",
+        "CacheEnable disk",
         "acme-challenge",
     ]
     missing = [item for item in required if item not in text]

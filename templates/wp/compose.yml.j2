@@ -26,6 +26,9 @@ services:
       SMTP_PASSWORD: {{ smtp_password }}
       SMTP_SECURE: {{ smtp_secure }}
       SMTP_FROM: {{ smtp_from }}
+      CACHE_PURGE_URL: {{ cache_purge_url }}
+      CACHE_PURGE_TOKEN: {{ cache_purge_token }}
+      CACHE_PURGE_HOST: {{ frontend_host }}
       TZ: Asia/Tokyo
     volumes:
       - {{ wp_content_dir }}:/var/www/html/wp-content

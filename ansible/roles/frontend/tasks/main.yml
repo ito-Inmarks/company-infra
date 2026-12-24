@@ -16,6 +16,8 @@
     - ssl
     - proxy
     - proxy_http
+    - cache
+    - cache_disk
   register: apache_mods
   changed_when: true
   notify: apache reload
@@ -31,6 +33,7 @@
     - "{{ site_admin_root }}"
     - "{{ frontend_sites_root }}"
     - /var/www/acme
+    - /var/cache/company-rest
 
 - name: site-admin 本体を配置
   ansible.builtin.copy:
@@ -65,6 +68,69 @@
     force: false
     mode: "0640"
 
+- name: 秘密ディレクトリ
+  ansible.builtin.file:
+    path: "{{ site_admin_root }}/secrets"
+    state: directory
+    mode: "0700"
+
+- name: REST キャッシュ設定
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/apache/cache.conf"
+    dest: /etc/apache2/conf-available/company-rest-cache.conf
+  notify: apache reload
+
+- name: REST キャッシュ設定を有効化
+  ansible.builtin.command: a2enconf company-rest-cache
+  register: rest_cache_conf
+  changed_when: rest_cache_conf.rc == 0
+  notify: apache reload
+
+- name: キャッシュ削除トークン
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if [ ! -f {{ site_admin_root }}/secrets/cache-purge.token ]; then
+      umask 077
+      openssl rand -hex 24 > {{ site_admin_root }}/secrets/cache-purge.token
+    fi
+  args:
+    executable: /bin/bash
+
+- name: キャッシュ削除設定
+  ansible.builtin.copy:
+    dest: "{{ site_admin_root }}/cache-purge.yml"
+    mode: "0640"
+    content: |
+      bind_ip: {{ private_ip }}
+      port: 9081
+      backend_private_ip: {{ hostvars[groups['backend'][0]].private_ip }}
+      token_file: {{ site_admin_root }}/secrets/cache-purge.token
+      cache_root: /var/cache/company-rest
+
+- name: キャッシュ削除サービス
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/cache-purge.service
+    content: |
+      [Unit]
+      Description: company cache purge
+      After: network.target
+
+      [Service]
+      Type: simple
+      ExecStart: /usr/bin/python3 {{ site_admin_root }}/cache-purge
+      Restart: always
+      User: root
+
+      [Install]
+      WantedBy: multi-user.target
+
+- name: キャッシュ削除サービスを起動
+  ansible.builtin.systemd:
+    name: cache-purge
+    state: started
+    enabled: true
+    daemon_reload: true
+
 - name: 証明書更新 cron
   ansible.builtin.copy:
     dest: /etc/cron.d/certbot-renew
@@ -89,12 +155,6 @@
       acme_root: /var/www/acme
       apache_sites_available: /etc/apache2/sites-available
       apache_sites_enabled: /etc/apache2/sites-enabled
-
-- name: 秘密ディレクトリ
-  ansible.builtin.file:
-    path: "{{ site_admin_root }}/secrets"
-    state: directory
-    mode: "0700"
 
 - name: root の SSH ディレクトリ
   ansible.builtin.file:

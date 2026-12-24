@@ -119,6 +119,11 @@ def create_site(cfg: dict, payload: dict) -> dict:
             "smtp_password": os.environ.get("SMTP_PASSWORD", ""),
             "smtp_secure": os.environ.get("SMTP_SECURE", "tls"),
             "smtp_from": os.environ.get("SMTP_FROM", ""),
+            "cache_purge_url": cfg.get("cache_purge_url", ""),
+            "cache_purge_token": read_secret(Path(cfg["cache_purge_token_file"]))
+            if cfg.get("cache_purge_token_file") and Path(cfg["cache_purge_token_file"]).exists()
+            else "",
+            "frontend_host": host,
             "wp_content_dir": str(wp_content),
             "mu_plugin_dir": cfg["mu_plugin_dir"],
             "bind_ip": cfg["bind_ip"],

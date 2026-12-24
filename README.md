@@ -33,6 +33,7 @@ examples/local/   手元確認用
 - 運用、PHP / WP / 証明書の更新: [docs/OPERATIONS.md](docs/OPERATIONS.md)
 - CPT とタイマー機能: [docs/CPT.md](docs/CPT.md)
 - サイト移管: [docs/TRANSFER.md](docs/TRANSFER.md)
+- REST キャッシュ: [docs/CACHE.md](docs/CACHE.md)
 - Chatwork 通知: [docs/NOTIFY.md](docs/NOTIFY.md)
 
 ## 最初の使い方

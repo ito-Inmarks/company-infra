@@ -27,3 +27,18 @@
         dest: "{{ site_admin_root }}/secrets/wp-agent.token"
         content: "{{ wp_agent_token.content | b64decode }}"
         mode: "0600"
+
+- name: バックエンドへキャッシュ削除トークンを渡す
+  hosts: backend
+  tasks:
+    - name: フロントのトークンを読む
+      ansible.builtin.slurp:
+        src: "{{ site_admin_root }}/secrets/cache-purge.token"
+      delegate_to: "{{ groups['frontend'][0] }}"
+      register: cache_purge_token
+
+    - name: バックエンドへ保存
+      ansible.builtin.copy:
+        dest: /opt/wp-agent/secrets/cache-purge.token
+        content: "{{ cache_purge_token.content | b64decode }}"
+        mode: "0600"
