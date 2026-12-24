@@ -1,4 +1,5 @@
-{# 公開するのは public_html だけ。/wp/ はバックエンドへ中継する。 #}
+{# 公開するのは public_html だけ。/wp/ は .htaccess 側でバックエンドへ中継する。 #}
+{# Basic 認証も .htaccess に置く。緊急時は SFTP でコメントアウトでき、再読み込みは不要。 #}
 <VirtualHost *:80>
     ServerName {{ host }}
     DocumentRoot {{ document_root }}
@@ -15,19 +16,8 @@
         Require all granted
     </Directory>
 
-{% if enable_basic_auth %}
-    <LocationMatch "^(?!/\.well-known/acme-challenge/)">
-        AuthType Basic
-        AuthName "Restricted"
-        AuthUserFile {{ htpasswd_path }}
-        Require valid-user
-    </LocationMatch>
-{% endif %}
-
 {% if with_wp %}
     ProxyPreserveHost On
-    ProxyPass /.well-known/acme-challenge/ !
-    ProxyPass /wp/ {{ wp_upstream }}/
     ProxyPassReverse /wp/ {{ wp_upstream }}/
 {% endif %}
 

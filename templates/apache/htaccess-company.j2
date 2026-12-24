@@ -1,0 +1,16 @@
+# BEGIN company-infra
+# 緊急時は AuthType から Require までの認証行をコメントアウトして SFTP で上げる。
+# Apache は .htaccess をリクエストごとに読むので、再読み込みは不要。
+{% if enable_basic_auth %}
+AuthType Basic
+AuthName "Restricted"
+AuthUserFile {{ htpasswd_path }}
+Require valid-user
+{% endif %}
+{% if with_wp %}
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteRule ^wp/(.*)$ {{ wp_upstream }}/$1 [P,L]
+</IfModule>
+{% endif %}
+# END company-infra

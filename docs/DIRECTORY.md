@@ -7,7 +7,8 @@
 /srv/sites/{host}/
   repo/                           Git clone 全体
     .git/
-    public_html/                  公開する完成品
+    public_html/                  公開する完成品。`.htaccess` を使う案件はここへ含めて Git 管理する
+      .htaccess                   案件の設定。先頭にサーバが Basic 認証を足す
   secrets/
     htpasswd
     deploy_key
@@ -49,6 +50,7 @@ WP は脆弱性が多く、PHP のバージョンアップ保守も続きます�
 | 公開は `public_html` だけ | 完成品以外を見せない |
 | 管理処理を `/opt/site-admin` に置く | 公開サイトと操作系を分ける |
 | 秘密情報を `secrets/` に置く | Git と `public_html` に鍵を入れない |
+| Basic 認証を `public_html/.htaccess` に置く | 管理画面が使えないとき、SFTP でコメントアウトして外せる。SSH やコマンドは使わない。パスワード自体は `secrets/` に残す |
 | Deploy key をホストごとにする | そのサイトの Git だけを読める。clone の前に GitHub へ公開鍵を登録する |
 | フロントに WP / PHP を置かない | 公開面を静的ファイルだけにし、WP の脆弱性と PHP 保守をバックエンドへ閉じる |
 | WP をサイトごとのコンテナにする | 1 サイトの不具合を隣へ広げにくくする |

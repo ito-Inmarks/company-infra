@@ -77,13 +77,17 @@ def main() -> None:
     required = [
         "DocumentRoot",
         "public_html",
-        "ProxyPass /wp/",
-        "AuthType Basic",
+        "AllowOverride All",
+        "ProxyPassReverse /wp/",
         "acme-challenge",
     ]
     missing = [item for item in required if item not in text]
     if missing:
         raise SystemExit("VirtualHost に不足があります: " + ", ".join(missing))
+    htaccess = sites_root / "hoge-site.test.hoge.com" / "repo" / "public_html" / ".htaccess"
+    htaccess_text = htaccess.read_text(encoding="utf-8") if htaccess.exists() else ""
+    if "AuthType Basic" not in htaccess_text or "RewriteRule ^wp/" not in htaccess_text:
+        raise SystemExit("緊急退避用の Basic 認証が .htaccess にありません")
     if "repo/public_html" not in text.replace("\\", "/"):
         raise SystemExit("DocumentRoot が public_html ではありません")
     print(f"dry-run ok: {work}")

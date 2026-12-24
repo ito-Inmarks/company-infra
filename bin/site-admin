@@ -41,6 +41,95 @@ def site_dir(cfg: dict, host: str) -> Path:
     return Path(cfg["sites_root"]) / host
 
 
+HTACCESS_BEGIN = "# BEGIN company-infra"
+HTACCESS_END = "# END company-infra"
+
+
+def htaccess_path(public_html: Path) -> Path:
+    return public_html / ".htaccess"
+
+
+def strip_company_htaccess(text: str) -> str:
+    start = text.find(HTACCESS_BEGIN)
+    end = text.find(HTACCESS_END)
+    if start == -1 or end == -1 or end < start:
+        return text
+    end += len(HTACCESS_END)
+    stripped = (text[:start] + text[end:]).lstrip("\n")
+    return stripped
+
+
+def render_company_htaccess(cfg: dict, htpasswd: Path, with_wp: bool, wp_upstream: str, enable_basic_auth: bool) -> str:
+    from jinja2 import Environment, FileSystemLoader, StrictUndefined
+
+    template_dir = Path(cfg["templates_root"]) / "apache"
+    env = Environment(
+        loader=FileSystemLoader(str(template_dir)),
+        undefined=StrictUndefined,
+        autoescape=False,
+        keep_trailing_newline=True,
+    )
+    return env.get_template("htaccess-company.j2").render(
+        enable_basic_auth=enable_basic_auth,
+        htpasswd_path=str(htpasswd),
+        with_wp=with_wp,
+        wp_upstream=wp_upstream.rstrip("/"),
+    )
+
+
+def expected_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path) -> str:
+    public_html = repo_dir / "public_html"
+    current = ""
+    path = htaccess_path(public_html)
+    if path.exists():
+        current = path.read_text(encoding="utf-8")
+    repo_text = strip_company_htaccess(current)
+    shown = run(["git", "show", "HEAD:public_html/.htaccess"], cwd=repo_dir, check=False)
+    if shown.returncode == 0:
+        repo_text = shown.stdout
+    auth_on = (secrets_dir / "basic_auth").exists() and read_secret(secrets_dir / "basic_auth") == "on"
+    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
+    upstream = read_secret(secrets_dir / "wp_upstream") if (secrets_dir / "wp_upstream").exists() else ""
+    block = render_company_htaccess(
+        cfg,
+        secrets_dir / "htpasswd",
+        with_wp,
+        upstream,
+        auth_on,
+    )
+    body = repo_text.lstrip("\n")
+    return block + (("\n" + body) if body else "")
+
+
+def apply_company_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path) -> None:
+    public_html = repo_dir / "public_html"
+    path = htaccess_path(public_html)
+    current = path.read_text(encoding="utf-8") if path.exists() else ""
+    repo_text = strip_company_htaccess(current)
+    shown = run(["git", "show", "HEAD:public_html/.htaccess"], cwd=repo_dir, check=False)
+    if shown.returncode == 0:
+        repo_text = shown.stdout
+    auth_on = (secrets_dir / "basic_auth").exists() and read_secret(secrets_dir / "basic_auth") == "on"
+    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
+    upstream = read_secret(secrets_dir / "wp_upstream") if (secrets_dir / "wp_upstream").exists() else ""
+    block = render_company_htaccess(
+        cfg,
+        secrets_dir / "htpasswd",
+        with_wp,
+        upstream,
+        auth_on,
+    )
+    body = repo_text.lstrip("\n")
+    path.write_text(block + (("\n" + body) if body else ""), encoding="utf-8")
+    leftover = public_html / ".company-basic-auth"
+    if leftover.exists():
+        leftover.unlink()
+
+
+def htaccess_status_path(line: str) -> str:
+    return line[3:].replace("\\", "/").strip()
+
+
 def apache_enable(cfg: dict, host: str, dry_run: bool) -> None:
     available = Path(cfg["apache_sites_available"]) / f"{host}.conf"
     enabled = Path(cfg["apache_sites_enabled"]) / f"{host}.conf"
@@ -192,6 +281,7 @@ def cmd_create(args: argparse.Namespace) -> None:
     else:
         run(["htpasswd", "-bBc", str(htpasswd), basic_user, basic_pass])
         os.chmod(htpasswd, 0o640)
+    write_secret(secrets_dir / "basic_auth", "on")
 
     wp_info = {"with_wp": False, "upstream": "", "login_path": ""}
     if args.with_wp:
@@ -218,6 +308,11 @@ def cmd_create(args: argparse.Namespace) -> None:
                 "login_path": login_path,
             }
 
+    write_secret(secrets_dir / "with_wp", "on" if wp_info["with_wp"] else "off")
+    if wp_info["with_wp"]:
+        write_secret(secrets_dir / "wp_upstream", wp_info["upstream"])
+    apply_company_htaccess(cfg, repo_dir, secrets_dir)
+
     render_template(
         Path(cfg["templates_root"]) / "apache" / "site.conf.j2",
         Path(cfg["apache_sites_available"]) / f"{host}.conf" if not args.dry_run else base / f"{host}.conf",
@@ -225,8 +320,6 @@ def cmd_create(args: argparse.Namespace) -> None:
             "host": host,
             "document_root": str(public_html),
             "acme_root": cfg.get("acme_root", "/var/www/acme"),
-            "enable_basic_auth": True,
-            "htpasswd_path": str(htpasswd),
             "with_wp": wp_info["with_wp"],
             "wp_upstream": wp_info["upstream"],
         },
@@ -251,18 +344,40 @@ def cmd_pull(args: argparse.Namespace) -> None:
     if not repo_dir.is_dir():
         raise SystemExit(f"サイトがありません: {host}")
 
+    secrets_dir = site_dir(cfg, host) / "secrets"
+    public_html = repo_dir / "public_html"
+    expected = expected_htaccess(cfg, repo_dir, secrets_dir) if public_html.is_dir() else ""
+    current_htaccess = htaccess_path(public_html).read_text(encoding="utf-8") if htaccess_path(public_html).exists() else ""
+
     status = run(["git", "status", "--porcelain"], cwd=repo_dir)
-    if status.stdout.strip():
+    dirty = []
+    for line in status.stdout.splitlines():
+        if not line.strip():
+            continue
+        path = htaccess_status_path(line)
+        if path.endswith("public_html/.htaccess") or path.endswith(".htaccess"):
+            if current_htaccess == expected:
+                continue
+        dirty.append(line)
+    if dirty:
         raise SystemExit("作業ツリーに変更があります。緊急アップロードの残骸がないか確認してください")
 
     branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"], cwd=repo_dir).stdout.strip()
     if branch != "main":
         raise SystemExit("本番相当の作業ツリーは main 以外を許可しません")
 
+    shown = run(["git", "show", "HEAD:public_html/.htaccess"], cwd=repo_dir, check=False)
+    if shown.returncode == 0:
+        run(["git", "checkout", "HEAD", "--", "public_html/.htaccess"], cwd=repo_dir)
+    elif htaccess_path(public_html).exists():
+        htaccess_path(public_html).unlink()
+
     key_file = site_dir(cfg, host) / "secrets" / "deploy_key"
     env = git_ssh_env(key_file) if key_file.exists() else None
     run(["git", "fetch", "origin", "main"], cwd=repo_dir, env=env)
     run(["git", "pull", "--ff-only", "origin", "main"], cwd=repo_dir, env=env)
+    if public_html.is_dir():
+        apply_company_htaccess(cfg, repo_dir, secrets_dir)
     log_event(Path("/var/log/site-admin"), {"action": "pull", "host": host})
     print(f"pulled {host}")
 

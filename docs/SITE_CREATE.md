@@ -16,11 +16,12 @@
 2. `/srv/sites/{host}/repo` へ `main` を clone
 3. `public_html` の存在確認
 4. Basic 認証の htpasswd
-5. Apache VirtualHost
+5. `public_html/.htaccess` へ認証と、必要なら `/wp/` 中継を追記
+6. Apache VirtualHost
    - DocumentRoot = `public_html`
-   - `/wp/` をバックエンドへ中継
-   - ACME challenge は認証除外
-6. WP を作る場合
+   - `.htaccess` を読む
+   - ACME challenge は認証の対象外
+7. WP を作る場合
    - バックエンドへ作成指示
    - サイト専用 DB とユーザ
    - WP コンテナ
