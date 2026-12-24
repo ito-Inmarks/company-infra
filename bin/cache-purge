@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,10 +18,23 @@ def load_config() -> dict:
     return load_yaml(Path(os.environ.get("CACHE_PURGE_CONFIG", "/opt/site-admin/cache-purge.yml")))
 
 
-def purge_cache(cache_root: Path) -> None:
-    if cache_root.exists():
-        shutil.rmtree(cache_root)
-    cache_root.mkdir(parents=True, exist_ok=True)
+def purge_cache(cache_root: Path, host: str) -> int:
+    if not cache_root.exists():
+        cache_root.mkdir(parents=True, exist_ok=True)
+        return 0
+
+    needle = host.lower().encode("utf-8")
+    removed = 0
+    for header in cache_root.rglob("*.header"):
+        data = header.read_bytes()
+        if needle not in data.lower():
+            continue
+        header.unlink(missing_ok=True)
+        data_file = header.with_suffix(".data")
+        if data_file.exists():
+            data_file.unlink()
+        removed += 1
+    return removed
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -45,8 +57,14 @@ class Handler(BaseHTTPRequestHandler):
         if client != cfg["backend_private_ip"] or got != expected:
             self._json(403, {"error": "forbidden"})
             return
-        purge_cache(Path(cfg["cache_root"]))
-        self._json(200, {"purged": True})
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+        host = str(payload.get("host", "")).strip().lower()
+        if not host:
+            self._json(400, {"error": "host required"})
+            return
+        removed = purge_cache(Path(cfg["cache_root"]), host)
+        self._json(200, {"purged": True, "host": host, "removed": removed})
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
