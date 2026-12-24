@@ -74,7 +74,7 @@ stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追�
 - 本番 Git: `main` の pull のみ。push 不可
 - ビルド: 各担当。完成品 `public_html` を `main` に置く。`.htaccess` を使う案件は `public_html` に含めて Git 管理する
 - バックアップ: 毎日、サイト単位、オブジェクトストレージ、7 日。中身は DB、uploads、themes
-- 移管: サイト単位でフロント、`functions.php`、DB、uploads を渡す。WP を持てない相手へは oisinbo の SSG を参考に静的化する。手順は [TRANSFER.md](TRANSFER.md)
+- 移管: サイト単位でフロント、`functions.php`、DB、uploads を渡す。WP を持てない相手へは `data/static.json` と `data/media/` へ静的化する。手順は [TRANSFER.md](TRANSFER.md)
 - SSH: 公開鍵を登録した人だけ
 - DNS: 登録はムームードメイン、運用は ConoHa DNS
 - PHP / WP / 証明書の更新手順: [OPERATIONS.md](OPERATIONS.md)

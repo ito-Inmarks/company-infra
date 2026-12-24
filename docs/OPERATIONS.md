@@ -88,7 +88,7 @@ Basic 認証中でも、`/.well-known/acme-challenge/` は認証除外です。�
 
 CPT を `functions.php` に書くのは、移管でも有利です。プラグイン画面の中だけにある設定と違い、ファイルとして一式に含められます。
 
-相手が WordPress を持てるなら、この一式を渡して入れ直します。相手が WordPress を持てないなら、oisinbo の SSG を参考に静的化し、フロントが `data/static.json` を読む形へ切り替えます。その場合、タイマーの自動更新は移管時点で止まります。
+相手が WordPress を持てるなら、この一式を渡して入れ直します。相手が WordPress を持てないなら、公開データを `data/static.json` と `data/media/` へ静的化し、フロントがその JSON を読む形へ切り替えます。その場合、タイマーの自動更新は移管時点で止まります。
 
 詳細は [TRANSFER.md](TRANSFER.md) を見てください。
 

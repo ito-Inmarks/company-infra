@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""公開 REST から移管用の static.json と media を作る。oisinbo 以外のサイト向け。"""
+"""公開 REST から移管用の static.json と media を作る。サーバ上ではなく手元で使う。"""
 from __future__ import annotations
 
 import argparse
@@ -229,7 +229,7 @@ def main() -> None:
 
     manifest = {
         "base": args.base,
-        "source": "oisinbo-ssg-transfer",
+        "source": "transfer-static",
         "types": exported,
         "static": str(static_path),
         "media": str(media_dir),
