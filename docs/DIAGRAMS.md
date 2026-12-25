@@ -21,7 +21,7 @@ flowchart TB
   end
 
   subgraph prod [本番]
-    prodFront["フロント VPS<br/>Apache / 静的配信 / site-admin"]
+    prodFront["フロント VPS<br/>入口 Apache / 配信コンテナ / 管理画面"]
     prodBack["バックエンド VPS<br/>サイトごとの WP<br/>共有 MariaDB"]
     prodFront -->|"プライベート網<br/>/wp/ 中継"| prodBack
   end
@@ -82,7 +82,8 @@ flowchart LR
 flowchart LR
   visitor["通常の訪問者"]
   client["クライアント"]
-  apache["本番フロント Apache"]
+  apache["本番フロントの入口 Apache"]
+  front["対象サイトの配信コンテナ"]
   files["public_html"]
   wp["対象サイトの WP"]
   db["そのサイト専用 DB"]
@@ -90,8 +91,9 @@ flowchart LR
   visitor -->|"https://hoge-site.com/<br/>/assets"| apache
   visitor -->|"/wp/wp-json/<br/>/wp/wp-content/uploads/"| apache
   client -->|"ランダムなログインURL"| apache
-  apache -->|"静的ファイル"| files
-  apache -->|"キャッシュが無ければ VPC 内のみ"| wp
+  apache -->|"サイトの中身"| front
+  front -->|"マウントした public_html"| files
+  front -->|"キャッシュが無ければ VPC 内のみ"| wp
   wp --> db
 ```
 
@@ -103,15 +105,17 @@ flowchart LR
 flowchart TB
   req["hoge-site.com へのアクセス"]
   vhost["hoge-site.com.conf"]
+  front["そのサイトの配信コンテナ"]
   static["/srv/sites/hoge-site.com/repo/public_html"]
   wp["バックエンドの対象 WP"]
 
   req --> vhost
-  vhost -->|"/ や /assets/"| static
-  vhost -->|"/wp/"| wp
+  vhost --> front
+  front -->|"/ や /assets/"| static
+  front -->|"/wp/ そのサイトの WP だけ"| wp
 ```
 
-`/srv/sites/hoge-site.com/` 全体は公開しません。`.git`、ソース、鍵は DocumentRoot の外です。Basic 認証のパスワードファイルは `/etc/apache2/company-auth/` です。
+`/srv/sites/hoge-site.com/` 全体は公開しません。コンテナへマウントするのは `public_html` だけです。`.git`、ソース、鍵はマウントしません。Basic 認証のパスワードファイルは `/etc/apache2/company-auth/` です。
 
 ## 5. サイト作成
 
@@ -123,7 +127,7 @@ flowchart TB
   key["ホスト用 Deploy key を作る"]
   register["GitHub へ公開鍵を登録"]
   clone["clone"]
-  mount["public_html だけ公開"]
+  mount["public_html だけをコンテナへマウント"]
   check{"WP を作る?"}
   wpcreate["wp-agent へ作成指示"]
   proxy["/wp/ 中継を追加"]
@@ -148,10 +152,14 @@ Deploy key はホストごとです。公開鍵を GitHub へ登録するまで 
     public_html/                  公開する完成品
       assets/
       .htaccess
+    _wp/                          WP テーマの正本。公開しない
+  compose.yml                     そのサイトの配信コンテナ
+  apache.conf
   secrets/
     deploy_key
     deploy_key.pub
     login_path
+    front_port
 /etc/apache2/company-auth/{host}.htpasswd
 /etc/apache2/sites-available/{host}.conf
 ```
@@ -166,7 +174,7 @@ Deploy key はホストごとです。公開鍵を GitHub へ登録するまで 
   compose.yml
   wp-content/
     themes/
-      company-headless/
+      {theme}/
         functions.php
     uploads/
 /srv/db/                          共有 MariaDB

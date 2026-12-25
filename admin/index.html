@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>管理画面</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>管理画面</h1>
+    <p id="env">読み込み中</p>
+  </header>
+
+  <main>
+    <section>
+      <h2>サイト</h2>
+      <table>
+        <thead>
+          <tr><th>ホスト</th><th>WP</th><th>PHP</th><th>Basic 認証</th></tr>
+        </thead>
+        <tbody id="sites"></tbody>
+      </table>
+    </section>
+
+    <section>
+      <h2>サイトを作る</h2>
+      <form id="prepare-form">
+        <label>ホスト名 <input name="host" required placeholder="hoge-site.test.hoge.com"></label>
+        <label>Git <input name="repo" required placeholder="git@github.com:example/hoge-site.git"></label>
+        <button type="submit">Deploy key を出す</button>
+      </form>
+      <form id="create-form">
+        <label>ホスト名 <input name="host" required></label>
+        <label>Git <input name="repo" required></label>
+        <label><input type="checkbox" name="with_wp"> WP を作る</label>
+        <label><input type="checkbox" name="with_php"> PHP を使う</label>
+        <button type="submit">作成する</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>サイトを更新する</h2>
+      <form data-host-action="/api/theme">
+        <label>ホスト名 <input name="host" required></label>
+        <button type="submit">テーマを反映する</button>
+      </form>
+      <form data-host-action="/api/pull">
+        <label>ホスト名 <input name="host" required></label>
+        <button type="submit">公開ファイルを pull する</button>
+      </form>
+      <form data-host-action="/api/publish" id="publish-form">
+        <label>ホスト名 <input name="host" required></label>
+        <button type="submit">本番を公開する</button>
+      </form>
+      <form data-host-action="/api/php">
+        <label>ホスト名 <input name="host" required></label>
+        <button type="submit">PHP を入れる</button>
+      </form>
+      <form id="plugin-form">
+        <label>ホスト名 <input name="host" required></label>
+        <label>プラグイン zip <input type="file" name="file" accept=".zip" required></label>
+        <button type="submit">プラグインを上げる</button>
+      </form>
+    </section>
+
+    <section>
+      <h2>環境の更新</h2>
+      <p>イメージの載せ替えは、先に Ansible で digest を上げてから行います。</p>
+      <button type="button" data-action="/api/image-replace">WP イメージを載せ替える</button>
+      <button type="button" data-action="/api/front-image-replace">配信イメージを載せ替える</button>
+      <button type="button" data-action="/api/backup">バックアップを取る</button>
+    </section>
+
+    <section>
+      <h2>結果</h2>
+      <pre id="result">まだ実行していません</pre>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

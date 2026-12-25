@@ -1,7 +1,12 @@
 # 管理画面
 
-社内担当の操作入口です。SSH やコマンドが使えない人でも扱えるようにします。まだ画面は作りません。先にサイト作成と pull の定型処理を安定させます。
+社内担当の操作入口です。各環境のフロントに置きます。
 
-人が画面で行う操作、指定項目、処理の中身、コマンドの補足は [docs/ADMIN.md](../docs/ADMIN.md) にまとめています。
+- stg: `https://admin.test.hoge.com/`
+- 本番: `https://admin.hoge.com/`
 
-画面は、いまの `site-admin` と同じ処理を呼ぶだけにします。
+画面は静的ファイルです。操作は `/api/` が既存の `site-admin` を呼びます。ホストへ PHP と Node.js は置きません。
+
+入口は Basic 認証です。認証情報は `/opt/site-admin/secrets/admin-basic` にあります。
+
+操作の一覧は [docs/ADMIN.md](../docs/ADMIN.md) を見てください。

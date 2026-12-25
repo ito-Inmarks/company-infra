@@ -3,12 +3,24 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
+import http.client
+import io
 import json
 import os
+import re
 import shutil
+import socket
+import ssl
+import subprocess
 import sys
+import tarfile
+import tempfile
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -16,6 +28,7 @@ sys.path.insert(0, str(ROOT))
 
 from company_infra.common import (  # noqa: E402
     ensure_dir,
+    host_slug,
     load_yaml,
     log_event,
     random_token,
@@ -65,8 +78,9 @@ def htpasswd_file(cfg: dict, host: str, secrets_dir: Path, dry_run: bool) -> Pat
     if dry_run:
         return secrets_dir / "htpasswd"
     root = Path(cfg.get("htpasswd_root", "/etc/apache2/company-auth"))
-    ensure_dir(root, 0o750)
+    ensure_dir(root, 0o755)
     run(["chgrp", "www-data", str(root)], check=False)
+    os.chmod(root, 0o755)
     return root / f"{host}.htpasswd"
 
 
@@ -194,13 +208,12 @@ def issue_certificate(cfg: dict, host: str) -> tuple[str, str, str]:
     return str(cert), str(key), str(chain) if chain.exists() else ""
 
 
-def render_vhost(cfg: dict, host: str, public_html: Path, dest: Path, wp_info: dict, ssl: tuple[str, str, str] | None) -> None:
+def render_vhost(cfg: dict, host: str, dest: Path, wp_info: dict, front_port: int, ssl: tuple[str, str, str] | None) -> None:
     values = {
         "host": host,
-        "document_root": str(public_html),
         "acme_root": cfg.get("acme_root", "/var/www/acme"),
         "with_wp": wp_info["with_wp"],
-        "wp_upstream": wp_info["upstream"],
+        "front_upstream": f"http://127.0.0.1:{front_port}",
         "ssl_enabled": bool(ssl),
         "ssl_cert": ssl[0] if ssl else "",
         "ssl_key": ssl[1] if ssl else "",
@@ -208,6 +221,228 @@ def render_vhost(cfg: dict, host: str, public_html: Path, dest: Path, wp_info: d
         "noindex": str(cfg.get("env_name", "")) == "stg" or is_staging_host(cfg, host),
     }
     render_template(Path(cfg["templates_root"]) / "apache" / "site.conf.j2", dest, values)
+
+
+def front_port_of(secrets_dir: Path) -> int:
+    path = secrets_dir / "front_port"
+    if not path.exists():
+        raise SystemExit(f"フロントの待受ポートがありません: {path}")
+    return int(read_secret(path))
+
+
+def next_front_port(cfg: dict) -> int:
+    used: set[int] = set()
+    root = Path(cfg["sites_root"])
+    if root.exists():
+        for child in root.iterdir():
+            port_file = child / "secrets" / "front_port"
+            if port_file.exists():
+                used.add(int(read_secret(port_file)))
+    port = int(cfg.get("front_port_start", 18080))
+    while port in used:
+        port += 1
+    return port
+
+
+def render_front_runtime(cfg: dict, host: str, public_html: Path, secrets_dir: Path, with_php: bool, port: int) -> None:
+    base = site_dir(cfg, host)
+    htpasswd = Path(cfg.get("htpasswd_root", "/etc/apache2/company-auth")) / f"{host}.htpasswd"
+    apache_conf = base / "apache.conf"
+    template_root = Path(cfg["templates_root"]) / "frontend"
+    if with_php:
+        image = str(cfg.get("front_php_image", "php:8.6-apache@sha256:2d32fba858407e43fb6693f2c90054dede2f4277c74380910c4482f4091491ac"))
+        document_root = "/var/www/html"
+        apache_conf_dest = "/etc/apache2/sites-available/000-default.conf"
+        mem_limit = str(cfg.get("front_php_mem_limit", "256m"))
+        render_template(template_root / "apache-php.conf.j2", apache_conf, {"host": host})
+    else:
+        image = str(cfg.get("front_static_image", "httpd:2.4@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc"))
+        document_root = "/usr/local/apache2/htdocs"
+        apache_conf_dest = "/usr/local/apache2/conf/httpd.conf"
+        mem_limit = str(cfg.get("front_mem_limit", "128m"))
+        render_template(template_root / "httpd.conf.j2", apache_conf, {"host": host})
+    render_template(
+        template_root / "compose.yml.j2",
+        base / "compose.yml",
+        {
+            "image": image,
+            "host_slug": host_slug(host),
+            "mem_limit": mem_limit,
+            "port": port,
+            "public_html": public_html.as_posix(),
+            "document_root": document_root,
+            "htpasswd": htpasswd.as_posix(),
+            "apache_conf": apache_conf.as_posix(),
+            "apache_conf_dest": apache_conf_dest,
+            "with_php": with_php,
+        },
+    )
+
+
+def front_container_name(host: str) -> str:
+    return f"front-{host_slug(host)}"
+
+
+def front_egress_chain(host: str) -> str:
+    digest = hashlib.sha256(host.encode("utf-8")).hexdigest()[:16]
+    return f"CF{digest}"
+
+
+def front_egress_comment(host: str) -> str:
+    return f"company-front:{host}"
+
+
+def iptables(args: list[str], check: bool = True) -> None:
+    run(["iptables", *args], check=check)
+
+
+def ensure_docker_user_chain() -> None:
+    listed = run(["iptables", "-S", "DOCKER-USER"], check=False)
+    if listed.returncode != 0:
+        iptables(["-N", "DOCKER-USER"])
+        iptables(["-I", "FORWARD", "-j", "DOCKER-USER"], check=False)
+
+
+def clear_front_egress(host: str) -> None:
+    comment = front_egress_comment(host)
+    chain = front_egress_chain(host)
+    listed = run(["iptables", "-S", "DOCKER-USER"], check=False)
+    if listed.returncode == 0:
+        for line in listed.stdout.splitlines():
+            if comment not in line or not line.startswith("-A DOCKER-USER "):
+                continue
+            rule = [part.strip('"') for part in line.split()[2:]]
+            iptables(["-D", "DOCKER-USER", *rule], check=False)
+    iptables(["-F", chain], check=False)
+    iptables(["-X", chain], check=False)
+
+
+def front_container_ip(host: str) -> str:
+    inspected = run(
+        [
+            "docker",
+            "inspect",
+            "-f",
+            "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",
+            front_container_name(host),
+        ]
+    )
+    ip = inspected.stdout.strip()
+    if not ip:
+        raise SystemExit(f"配信コンテナの IP が取れません: {host}")
+    return ip
+
+
+def wp_upstream_target(secrets_dir: Path) -> tuple[str, str] | None:
+    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
+    if not with_wp:
+        return None
+    upstream = secrets_dir / "wp_upstream"
+    if not upstream.exists():
+        raise SystemExit(f"WP の中継先がありません: {upstream}")
+    parsed = urllib.parse.urlparse(read_secret(upstream))
+    if not parsed.hostname or not parsed.port:
+        raise SystemExit(f"WP の中継先が不正です: {read_secret(upstream)}")
+    return parsed.hostname, str(parsed.port)
+
+
+def apply_front_egress(cfg: dict, host: str) -> None:
+    secrets_dir = site_dir(cfg, host) / "secrets"
+    ensure_docker_user_chain()
+    clear_front_egress(host)
+    chain = front_egress_chain(host)
+    comment = front_egress_comment(host)
+    container_ip = front_container_ip(host)
+    iptables(["-N", chain])
+    iptables(["-A", chain, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "RETURN"])
+    target = wp_upstream_target(secrets_dir)
+    if target:
+        wp_ip, wp_port = target
+        iptables(["-A", chain, "-d", wp_ip, "-p", "tcp", "--dport", wp_port, "-j", "RETURN"])
+    iptables(["-A", chain, "-j", "DROP"])
+    iptables(
+        [
+            "-I",
+            "DOCKER-USER",
+            "1",
+            "-s",
+            container_ip,
+            "-m",
+            "comment",
+            "--comment",
+            comment,
+            "-j",
+            chain,
+        ]
+    )
+
+
+def reapply_all_front_egress(cfg: dict) -> None:
+    root = Path(cfg["sites_root"])
+    if not root.exists():
+        return
+    for child in sorted(path for path in root.iterdir() if path.is_dir()):
+        host = child.name
+        compose = child / "compose.yml"
+        if not compose.exists():
+            clear_front_egress(host)
+            continue
+        running = run(
+            ["docker", "inspect", "-f", "{{.State.Running}}", front_container_name(host)],
+            check=False,
+        )
+        if running.returncode == 0 and running.stdout.strip() == "true":
+            apply_front_egress(cfg, host)
+        else:
+            clear_front_egress(host)
+
+
+def assert_site_htaccess_safe(public_html: Path) -> None:
+    path = htaccess_path(public_html)
+    if not path.exists():
+        return
+    body = strip_company_htaccess(path.read_text(encoding="utf-8"))
+    if re.search(r"\[(?:[^,\]]+,)*P(?:,[^\]]*)?\]", body, re.I):
+        raise SystemExit("public_html/.htaccess から他への中継はできません")
+    if re.search(r"(?im)^\s*RewriteRule\s+\S+\s+https?://", body):
+        raise SystemExit("public_html/.htaccess から他への中継はできません")
+    if re.search(r"(?im)^\s*ProxyPass", body):
+        raise SystemExit("public_html/.htaccess から他への中継はできません")
+
+
+def start_front_container(cfg: dict, host: str, dry_run: bool) -> None:
+    if dry_run:
+        return
+    compose = site_dir(cfg, host) / "compose.yml"
+    run(["docker", "compose", "-f", str(compose), "up", "-d"])
+    port = front_port_of(site_dir(cfg, host) / "secrets")
+    url = f"http://127.0.0.1:{port}/"
+    last_error = ""
+    ready = False
+    for _ in range(30):
+        try:
+            with urllib.request.urlopen(url, timeout=2) as res:
+                if res.status < 500:
+                    ready = True
+                    break
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:
+                ready = True
+                break
+            last_error = str(exc)
+        except Exception as exc:  # noqa: BLE001
+            last_error = str(exc)
+        time.sleep(1)
+    if not ready:
+        raise SystemExit(f"フロントのコンテナが応答しません: {last_error}")
+    apply_front_egress(cfg, host)
+
+
+def stop_front_container(cfg: dict, host: str) -> None:
+    clear_front_egress(host)
+    compose = site_dir(cfg, host) / "compose.yml"
+    if compose.exists():
+        run(["docker", "compose", "-f", str(compose), "down"], check=False)
 
 
 def repo_needs_deploy_key(repo: str) -> bool:
@@ -260,6 +495,123 @@ def print_deploy_key_registration(host: str, repo: str, public_key: str) -> None
     print("登録後にサイト作成を続けると clone できます")
 
 
+THEME_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+WP_THEMES_REL = Path("_wp") / "wp-content" / "themes"
+ACTIVE_THEME_REL = Path("_wp") / "active-theme"
+
+
+def theme_slug(value: str) -> str:
+    name = str(value or "").strip()
+    if not THEME_SLUG_RE.match(name):
+        raise SystemExit(f"テーマ名が不正です: {value}")
+    return name
+
+
+def list_theme_names(themes_dir: Path) -> list[str]:
+    if not themes_dir.is_dir():
+        return []
+    names = []
+    for child in sorted(themes_dir.iterdir()):
+        if child.name.startswith("."):
+            continue
+        if child.is_symlink() or not child.is_dir():
+            raise SystemExit("テーマはディレクトリだけ置けます")
+        names.append(theme_slug(child.name))
+        style = child / "style.css"
+        if not style.is_file() or style.is_symlink():
+            raise SystemExit(f"{child.name} に style.css がありません")
+        for path in child.rglob("*"):
+            if path.is_symlink():
+                raise SystemExit("テーマにシンボリックリンクは置けません")
+    return names
+
+
+def resolve_active_theme(wp_dir: Path, theme_names: list[str]) -> str:
+    active_file = wp_dir / "active-theme"
+    if active_file.is_file():
+        active = theme_slug(active_file.read_text(encoding="utf-8").splitlines()[0])
+        if active not in theme_names:
+            raise SystemExit(f"有効化するテーマがありません: {active}")
+        return active
+    if len(theme_names) == 1:
+        return theme_names[0]
+    if not theme_names:
+        raise SystemExit("_wp/wp-content/themes にテーマがありません")
+    raise SystemExit("テーマが複数あります。_wp/active-theme に有効化するテーマ名を書いてください")
+
+
+def zip_themes(themes_dir: Path) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for theme_name in list_theme_names(themes_dir):
+            theme_dir = themes_dir / theme_name
+            for path in sorted(theme_dir.rglob("*")):
+                if path.is_dir() or path.name.startswith("."):
+                    continue
+                zf.write(path, path.relative_to(themes_dir).as_posix())
+    return buffer.getvalue()
+
+
+def collect_theme_bundle(wp_dir: Path) -> dict | None:
+    if not wp_dir.exists():
+        return None
+    if not wp_dir.is_dir():
+        raise SystemExit("_wp はディレクトリにしてください")
+    themes_dir = wp_dir / "wp-content" / "themes"
+    theme_names = list_theme_names(themes_dir)
+    active = resolve_active_theme(wp_dir, theme_names)
+    return {
+        "active_theme": active,
+        "themes_zip_b64": base64.b64encode(zip_themes(themes_dir)).decode("ascii"),
+    }
+
+
+def git_env_for_site(cfg: dict, host: str) -> dict | None:
+    key_file = site_dir(cfg, host) / "secrets" / "deploy_key"
+    return git_ssh_env(key_file) if key_file.exists() else None
+
+
+def export_origin_main_wp(repo_dir: Path, dest: Path, env: dict | None) -> Path:
+    run(["git", "fetch", "origin", "main"], cwd=repo_dir, env=env)
+    listed = run(["git", "ls-tree", "-d", "--name-only", "origin/main", "_wp"], cwd=repo_dir, check=False)
+    if listed.returncode != 0 or listed.stdout.strip() != "_wp":
+        raise SystemExit("origin/main に _wp がありません")
+    archived = subprocess.run(
+        ["git", "archive", "--format=tar", "origin/main", "_wp"],
+        cwd=repo_dir,
+        capture_output=True,
+        env=env,
+    )
+    if archived.returncode != 0:
+        err = archived.stderr.decode("utf-8", errors="replace").strip()
+        raise SystemExit(err or "origin/main の _wp を読めません")
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(fileobj=io.BytesIO(archived.stdout), mode="r:") as tar:
+        for member in tar.getmembers():
+            name = member.name.replace("\\", "/")
+            if name.startswith("/") or ".." in Path(name).parts:
+                raise SystemExit("origin/main の _wp が不正です")
+            if member.issym() or member.islnk():
+                raise SystemExit("テーマにシンボリックリンクは置けません")
+            tar.extract(member, dest)
+    wp_dir = dest / "_wp"
+    if not wp_dir.is_dir():
+        raise SystemExit("origin/main に _wp がありません")
+    return wp_dir
+
+
+def sync_site_themes(cfg: dict, host: str, bundle: dict) -> dict:
+    return agent_request(
+        cfg,
+        "/v1/themes",
+        {
+            "host": host,
+            "archive_b64": bundle["themes_zip_b64"],
+            "active_theme": bundle["active_theme"],
+        },
+    )
+
+
 def git_clone(repo: str, dest: Path, key_file: Path | None) -> None:
     env = os.environ.copy()
     if key_file and key_file.exists():
@@ -302,10 +654,12 @@ def prepare_sftp_tree(cfg: dict, host: str, public_html: Path) -> None:
         run(["chmod", "g+rx", str(path)], check=False)
     run(["chgrp", "-R", "site-sftp", str(public_html)], check=False)
     run(["chmod", "-R", "g+rwX", str(public_html)], check=False)
+    run(["chmod", "-R", "a+rX", str(public_html)], check=False)
 
 
 def rollback_create(cfg: dict, host: str, with_wp: bool) -> None:
     apache_disable(cfg, host)
+    stop_front_container(cfg, host)
     base = site_dir(cfg, host)
     repo_dir = base / "repo"
     if repo_dir.exists():
@@ -321,6 +675,124 @@ def rollback_create(cfg: dict, host: str, with_wp: bool) -> None:
             agent_request(cfg, "/v1/sites/delete", {"host": host})
         except SystemExit:
             pass
+
+
+ROOT_REF_RE = re.compile(r"""(?is)\b(?:href|src)\s*=\s*['"](/[^'"]+)['"]""")
+
+
+def basic_auth_header(user: str, password: str) -> str:
+    token = base64.b64encode(f"{user}:{password}".encode("utf-8")).decode("ascii")
+    return f"Basic {token}"
+
+
+def fetch_https(host: str, path: str, user: str, password: str) -> tuple[int, bytes]:
+    context = ssl.create_default_context()
+    with socket.create_connection(("127.0.0.1", 443), timeout=20) as raw:
+        with context.wrap_socket(raw, server_hostname=host) as tls:
+            conn = http.client.HTTPSConnection(host, context=context, timeout=20)
+            conn.sock = tls
+            conn.request(
+                "GET",
+                path,
+                headers={
+                    "Host": host,
+                    "Authorization": basic_auth_header(user, password),
+                    "Connection": "close",
+                },
+            )
+            response = conn.getresponse()
+            return response.status, response.read()
+
+
+def fetch_http(host: str, path: str) -> tuple[int, str]:
+    conn = http.client.HTTPConnection("127.0.0.1", 80, timeout=20)
+    try:
+        conn.request("GET", path, headers={"Host": host, "Connection": "close"})
+        response = conn.getresponse()
+        location = response.getheader("Location", "")
+        response.read()
+        return response.status, location
+    finally:
+        conn.close()
+
+
+def root_relative_paths(html: bytes) -> list[str]:
+    text = html.decode("utf-8", errors="replace")
+    found: list[str] = []
+    for raw in ROOT_REF_RE.findall(text):
+        if raw.startswith("//"):
+            continue
+        path = raw.split("#", 1)[0].split("?", 1)[0]
+        if not path or path in found or ".." in path.split("/"):
+            continue
+        found.append(path)
+        if len(found) >= 20:
+            break
+    return found
+
+
+class RetryableCheck(Exception):
+    pass
+
+
+def require_status(label: str, status: int, allowed: set[int]) -> None:
+    if status in {502, 503, 504}:
+        raise RetryableCheck(f"{label} が HTTP {status} です")
+    if status not in allowed:
+        raise SystemExit(f"作成完了の確認に失敗しました: {label} が HTTP {status} です")
+
+
+def verify_created_site(
+    host: str,
+    user: str,
+    password: str,
+    with_wp: bool,
+    login_path: str,
+) -> None:
+    last_error = "作成完了の確認ができません"
+    for _ in range(15):
+        try:
+            status, body = fetch_https(host, "/", user, password)
+            require_status("静的表示", status, {200})
+            if not body.strip():
+                raise SystemExit("作成完了の確認に失敗しました: 静的表示の本文が空です")
+
+            for path in root_relative_paths(body):
+                asset_status, _asset_body = fetch_https(host, path, user, password)
+                require_status(f"ルート相対パス {path}", asset_status, {200, 301, 302})
+
+            http_status, location = fetch_http(host, "/")
+            if http_status not in {301, 302, 308} or not location.startswith(f"https://{host}"):
+                raise SystemExit("作成完了の確認に失敗しました: HTTP が HTTPS へ寄っていません")
+
+            if with_wp:
+                rest_status, rest_body = fetch_https(host, "/wp/wp-json/", user, password)
+                require_status("/wp/wp-json/", rest_status, {200})
+                try:
+                    payload = json.loads(rest_body.decode("utf-8"))
+                except json.JSONDecodeError as exc:
+                    raise SystemExit("作成完了の確認に失敗しました: /wp/wp-json/ が JSON ではありません") from exc
+                if not isinstance(payload, dict) or "namespaces" not in payload:
+                    raise SystemExit("作成完了の確認に失敗しました: /wp/wp-json/ の中身が REST ではありません")
+
+                uploads_status, _uploads_body = fetch_https(host, "/wp/wp-content/uploads/", user, password)
+                require_status("uploads", uploads_status, {200, 403})
+
+                login_status, login_body = fetch_https(host, f"/wp/{login_path}/", user, password)
+                require_status("ランダムログイン URL", login_status, {200})
+                login_text = login_body.decode("utf-8", errors="replace")
+                if "loginform" not in login_text and 'name="log"' not in login_text:
+                    raise SystemExit("作成完了の確認に失敗しました: ランダムログイン URL がログイン画面ではありません")
+
+                default_login_status, _default_login_body = fetch_https(host, "/wp/wp-login.php", user, password)
+                require_status("/wp/wp-login.php", default_login_status, {404})
+            return
+        except SystemExit:
+            raise
+        except (RetryableCheck, OSError, ssl.SSLError, http.client.HTTPException) as exc:
+            last_error = str(exc)
+            time.sleep(1)
+    raise SystemExit(f"作成完了の確認に失敗しました: {last_error}")
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
@@ -371,6 +843,8 @@ def cmd_create(args: argparse.Namespace) -> None:
         if not public_html.is_dir():
             raise SystemExit("public_html がありません。main に完成品を置いてください")
 
+        theme_bundle = collect_theme_bundle(repo_dir / "_wp") if args.with_wp else None
+
         basic_user = args.basic_user or "preview"
         basic_pass = args.basic_pass or random_token(16)
         htpasswd = htpasswd_file(cfg, host, secrets_dir, args.dry_run)
@@ -380,8 +854,7 @@ def cmd_create(args: argparse.Namespace) -> None:
             write_secret(htpasswd, f"{basic_user}:dry-run")
         else:
             run(["htpasswd", "-bBc", str(htpasswd), basic_user, basic_pass])
-            run(["chgrp", "www-data", str(htpasswd)])
-            os.chmod(htpasswd, 0o640)
+            os.chmod(htpasswd, 0o644)
         write_secret(secrets_dir / "basic_user", basic_user)
         write_secret(secrets_dir / "basic_auth", "on")
 
@@ -396,17 +869,18 @@ def cmd_create(args: argparse.Namespace) -> None:
                     "login_path": login_path,
                     "editor_user": "editor",
                     "editor_pass": "dry-run",
+                    "active_theme": (theme_bundle or {}).get("active_theme", "company-headless"),
                 }
             else:
-                created = agent_request(
-                    cfg,
-                    "/v1/sites",
-                    {
-                        "host": host,
-                        "frontend_url": f"https://{host}",
-                        "login_path": login_path,
-                    },
-                )
+                create_payload = {
+                    "host": host,
+                    "frontend_url": f"https://{host}",
+                    "login_path": login_path,
+                }
+                if theme_bundle:
+                    create_payload["themes_zip_b64"] = theme_bundle["themes_zip_b64"]
+                    create_payload["active_theme"] = theme_bundle["active_theme"]
+                created = agent_request(cfg, "/v1/sites", create_payload)
                 created_wp = True
                 wp_info = {
                     "with_wp": True,
@@ -414,35 +888,52 @@ def cmd_create(args: argparse.Namespace) -> None:
                     "login_path": login_path,
                     "editor_user": created.get("editor_user", ""),
                     "editor_pass": created.get("editor_pass", ""),
+                    "active_theme": created.get("active_theme", "company-headless"),
                 }
 
         write_secret(secrets_dir / "with_wp", "on" if wp_info["with_wp"] else "off")
+        write_secret(secrets_dir / "with_php", "on" if args.with_php else "off")
         if wp_info["with_wp"]:
             write_secret(secrets_dir / "wp_upstream", wp_info["upstream"])
         apply_company_htaccess(cfg, repo_dir, secrets_dir, host, args.dry_run)
+        assert_site_htaccess_safe(public_html)
         if not args.dry_run:
             prepare_sftp_tree(cfg, host, public_html)
+
+        front_port = next_front_port(cfg)
+        write_secret(secrets_dir / "front_port", str(front_port))
+        render_front_runtime(cfg, host, public_html, secrets_dir, bool(args.with_php), front_port)
+        start_front_container(cfg, host, args.dry_run)
 
         conf_dest = (
             Path(cfg["apache_sites_available"]) / f"{host}.conf" if not args.dry_run else base / f"{host}.conf"
         )
-        render_vhost(cfg, host, public_html, conf_dest, wp_info, None)
+        render_vhost(cfg, host, conf_dest, wp_info, front_port, None)
         apache_enable(cfg, host, args.dry_run)
 
         if not args.dry_run:
-            ssl = issue_certificate(cfg, host)
-            render_vhost(cfg, host, public_html, conf_dest, wp_info, ssl)
+            ssl_paths = issue_certificate(cfg, host)
+            render_vhost(cfg, host, conf_dest, wp_info, front_port, ssl_paths)
             apache_enable(cfg, host, False)
+            verify_created_site(
+                host,
+                basic_user,
+                basic_pass,
+                bool(wp_info["with_wp"]),
+                str(wp_info.get("login_path", "")),
+            )
 
         log_event(
             Path("/var/log/site-admin") if not args.dry_run else base,
-            {"action": "create", "host": host, "with_wp": bool(args.with_wp)},
+            {"action": "create", "host": host, "with_wp": bool(args.with_wp), "with_php": bool(args.with_php)},
         )
         print(f"created {host}")
         print(f"basic_user={basic_user}")
         print(f"basic_pass={basic_pass}")
         if wp_info["with_wp"]:
             print(f"wp_login=https://{host}/wp/{wp_info['login_path']}/")
+            if wp_info.get("active_theme"):
+                print(f"active_theme={wp_info['active_theme']}")
             if wp_info["editor_user"]:
                 print(f"editor_user={wp_info['editor_user']}")
                 print(f"editor_pass={wp_info['editor_pass']}")
@@ -499,6 +990,7 @@ def cmd_pull(args: argparse.Namespace) -> None:
     run(["git", "pull", "--ff-only", "origin", "main"], cwd=repo_dir, env=env)
     if public_html.is_dir():
         apply_company_htaccess(cfg, repo_dir, secrets_dir, host)
+        assert_site_htaccess_safe(public_html)
         prepare_sftp_tree(cfg, host, public_html)
     log_event(Path("/var/log/site-admin"), {"action": "pull", "host": host})
     print(f"pulled {host}")
@@ -528,6 +1020,7 @@ def cmd_delete(args: argparse.Namespace) -> None:
     secrets_dir = base / "secrets"
     with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
     apache_disable(cfg, host)
+    stop_front_container(cfg, host)
     htpasswd = Path(cfg.get("htpasswd_root", "/etc/apache2/company-auth")) / f"{host}.htpasswd"
     if htpasswd.exists():
         htpasswd.unlink()
@@ -541,13 +1034,33 @@ def cmd_delete(args: argparse.Namespace) -> None:
 def cmd_theme(args: argparse.Namespace) -> None:
     cfg = load_config()
     host = validate_host(args.host)
-    content = Path(args.file).read_text(encoding="utf-8")
-    agent_request(
-        cfg,
-        "/v1/theme",
-        {"host": host, "file": Path(args.file).name, "content": content},
-    )
-    print(f"theme updated {host}")
+    secrets_dir = site_dir(cfg, host) / "secrets"
+    repo_dir = site_dir(cfg, host) / "repo"
+    if not repo_dir.is_dir():
+        raise SystemExit(f"サイトがありません: {host}")
+    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
+    if not with_wp:
+        raise SystemExit(f"WP がありません: {host}")
+
+    if args.file:
+        content = Path(args.file).read_text(encoding="utf-8")
+        agent_request(
+            cfg,
+            "/v1/theme",
+            {"host": host, "file": Path(args.file).name, "content": content},
+        )
+        print(f"theme updated {host}")
+        return
+
+    with tempfile.TemporaryDirectory(prefix="site-admin-theme-") as tmp:
+        wp_dir = export_origin_main_wp(repo_dir, Path(tmp), git_env_for_site(cfg, host))
+        bundle = collect_theme_bundle(wp_dir)
+        if not bundle:
+            raise SystemExit("origin/main に _wp がありません")
+        applied = sync_site_themes(cfg, host, bundle)
+    log_event(Path("/var/log/site-admin"), {"action": "theme", "host": host, "active_theme": bundle["active_theme"]})
+    print(f"theme synced {host}")
+    print(f"active_theme={applied.get('active_theme', bundle['active_theme'])}")
 
 
 def cmd_plugin(args: argparse.Namespace) -> None:
@@ -567,11 +1080,77 @@ def cmd_plugin(args: argparse.Namespace) -> None:
     print(f"plugin updated {host}")
 
 
+def cmd_php(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    host = validate_host(args.host)
+    base = site_dir(cfg, host)
+    repo_dir = base / "repo"
+    secrets_dir = base / "secrets"
+    public_html = repo_dir / "public_html"
+    if not public_html.is_dir():
+        raise SystemExit(f"サイトがありません: {host}")
+    write_secret(secrets_dir / "with_php", "on")
+    front_port = front_port_of(secrets_dir)
+    render_front_runtime(cfg, host, public_html, secrets_dir, True, front_port)
+    stop_front_container(cfg, host)
+    start_front_container(cfg, host, False)
+    log_event(Path("/var/log/site-admin"), {"action": "php", "host": host})
+    print(f"php enabled {host}")
+
+
+def site_uses_php(secrets_dir: Path) -> bool:
+    path = secrets_dir / "with_php"
+    return path.exists() and read_secret(path) == "on"
+
+
+def replace_front_site(cfg: dict, host: str) -> None:
+    base = site_dir(cfg, host)
+    secrets_dir = base / "secrets"
+    public_html = base / "repo" / "public_html"
+    if not public_html.is_dir():
+        raise SystemExit(f"サイトがありません: {host}")
+    render_front_runtime(
+        cfg,
+        host,
+        public_html,
+        secrets_dir,
+        site_uses_php(secrets_dir),
+        front_port_of(secrets_dir),
+    )
+    stop_front_container(cfg, host)
+    start_front_container(cfg, host, False)
+
+
+def cmd_front_image_replace(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    run(["docker", "pull", str(cfg.get("front_static_image", "httpd:2.4@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc"))])
+    run(["docker", "pull", str(cfg.get("front_php_image", "php:8.6-apache@sha256:2d32fba858407e43fb6693f2c90054dede2f4277c74380910c4482f4091491ac"))])
+    root = Path(cfg["sites_root"])
+    changed: list[str] = []
+    if args.host:
+        hosts = [validate_host(args.host)]
+    elif root.exists():
+        hosts = sorted(path.name for path in root.iterdir() if path.is_dir() and (path / "compose.yml").exists())
+    else:
+        hosts = []
+    for host in hosts:
+        replace_front_site(cfg, host)
+        changed.append(host)
+    log_event(Path("/var/log/site-admin"), {"action": "front-image-replace", "hosts": changed})
+    print("front images replaced " + (", ".join(changed) if changed else "none"))
+
+
 def cmd_image_replace(args: argparse.Namespace) -> None:
     cfg = load_config()
     agent_request(cfg, "/v1/images/replace", {}, timeout=1800)
     log_event(Path("/var/log/site-admin"), {"action": "image-replace"})
     print("images replaced")
+
+
+def cmd_front_egress(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    reapply_all_front_egress(cfg)
+    print("front egress applied")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -588,6 +1167,7 @@ def build_parser() -> argparse.ArgumentParser:
     create.add_argument("--host", required=True)
     create.add_argument("--repo", required=True)
     create.add_argument("--with-wp", action="store_true")
+    create.add_argument("--with-php", action="store_true")
     create.add_argument("--deploy-key")
     create.add_argument("--basic-user")
     create.add_argument("--basic-pass")
@@ -602,9 +1182,9 @@ def build_parser() -> argparse.ArgumentParser:
     publish.add_argument("--host", required=True)
     publish.set_defaults(func=cmd_publish)
 
-    theme = sub.add_parser("theme", help="functions.php を対象サイトへ上げる")
+    theme = sub.add_parser("theme", help="origin/main の _wp をバックエンドのテーマへ載せる")
     theme.add_argument("--host", required=True)
-    theme.add_argument("--file", required=True)
+    theme.add_argument("--file", help="緊急時だけ、有効テーマの functions.php か style.css を上げる")
     theme.set_defaults(func=cmd_theme)
 
     plugin = sub.add_parser("plugin", help="プラグイン zip を対象サイトへ上げる")
@@ -612,12 +1192,23 @@ def build_parser() -> argparse.ArgumentParser:
     plugin.add_argument("--file", required=True)
     plugin.set_defaults(func=cmd_plugin)
 
+    php = sub.add_parser("php", help="対象サイトのコンテナへ PHP を入れる")
+    php.add_argument("--host", required=True)
+    php.set_defaults(func=cmd_php)
+
     image_replace = sub.add_parser("image-replace", help="WP イメージを各サイトへ載せ替える")
     image_replace.set_defaults(func=cmd_image_replace)
+
+    front_image_replace = sub.add_parser("front-image-replace", help="配信コンテナのイメージを載せ替える")
+    front_image_replace.add_argument("--host")
+    front_image_replace.set_defaults(func=cmd_front_image_replace)
 
     delete = sub.add_parser("delete", help="サイトを削除する")
     delete.add_argument("--host", required=True)
     delete.set_defaults(func=cmd_delete)
+
+    front_egress = sub.add_parser("front-egress", help="配信コンテナの中継先制限を付け直す")
+    front_egress.set_defaults(func=cmd_front_egress)
     return parser
 
 

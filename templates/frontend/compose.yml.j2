@@ -1,0 +1,15 @@
+services:
+  front:
+    image: {{ image }}
+    container_name: front-{{ host_slug }}
+    restart: unless-stopped
+    mem_limit: {{ mem_limit }}
+    ports:
+      - "127.0.0.1:{{ port }}:80"
+    volumes:
+      - {{ public_html }}:{{ document_root }}:ro
+      - {{ htpasswd }}:{{ htpasswd }}:ro
+      - {{ apache_conf }}:{{ apache_conf_dest }}:ro
+{% if with_php %}
+    command: ["/bin/bash", "-c", "a2enmod rewrite proxy proxy_http headers >/dev/null && exec apache2-foreground"]
+{% endif %}

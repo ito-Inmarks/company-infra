@@ -1,0 +1,60 @@
+:root {
+  color-scheme: light;
+  --bg: #f4f1ea;
+  --card: #fff;
+  --ink: #1f1b16;
+  --line: #d7d0c4;
+  --accent: #2c4a3e;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  font-family: "Hiragino Sans", "Noto Sans JP", sans-serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+header, main { max-width: 880px; margin: 0 auto; padding: 24px; }
+
+h1, h2 { margin: 0 0 12px; }
+
+section {
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 16px;
+  margin-bottom: 16px;
+}
+
+form, label { display: block; }
+
+form { margin-bottom: 16px; }
+
+label { margin-bottom: 8px; }
+
+input[type="text"], input:not([type]), input[type="file"] {
+  width: 100%;
+  margin-top: 4px;
+  padding: 8px;
+}
+
+button {
+  background: var(--accent);
+  color: #fff;
+  border: 0;
+  padding: 8px 12px;
+  margin: 4px 8px 4px 0;
+  cursor: pointer;
+}
+
+table { width: 100%; border-collapse: collapse; }
+th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 8px 4px; }
+
+pre {
+  white-space: pre-wrap;
+  background: #1f1b16;
+  color: #f4f1ea;
+  padding: 12px;
+  min-height: 80px;
+}

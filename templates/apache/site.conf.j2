@@ -1,14 +1,7 @@
-{# 公開するのは public_html だけ。/wp/ は .htaccess 側でバックエンドへ中継する。 #}
-{# Basic 認証も .htaccess に置く。緊急時は SFTP でコメントアウトでき、再読み込みは不要。 #}
-{# 公開 REST はキャッシュし、WP 更新時に捨てる。 #}
+{# 公開入口。証明書、REST キャッシュ、サイトコンテナへの中継を持つ。 #}
+{# 中身の配信と .htaccess は、そのサイトのコンテナが読む。 #}
 {% macro site_body() %}
     Alias /.well-known/acme-challenge/ {{ acme_root }}/
-
-    <Directory {{ document_root }}>
-        Options -Indexes +FollowSymLinks
-        AllowOverride All
-        Require all granted
-    </Directory>
 
     <Directory {{ acme_root }}>
         Require all granted
@@ -18,10 +11,12 @@
     Header always set X-Robots-Tag "noindex, nofollow"
 {% endif %}
 
-{% if with_wp %}
     ProxyPreserveHost On
-    ProxyPassReverse /wp/ {{ wp_upstream }}/
+    ProxyPass /.well-known/acme-challenge/ !
+    ProxyPass / {{ front_upstream }}/
+    ProxyPassReverse / {{ front_upstream }}/
 
+{% if with_wp %}
     <Location "/wp/wp-json/">
         CacheEnable disk
         CacheHeader On
@@ -34,7 +29,6 @@
 
 <VirtualHost *:80>
     ServerName {{ host }}
-    DocumentRoot {{ document_root }}
 {{ site_body() }}
 {% if ssl_enabled %}
     RewriteEngine On
@@ -48,7 +42,6 @@
 {% if ssl_enabled %}
 <VirtualHost *:443>
     ServerName {{ host }}
-    DocumentRoot {{ document_root }}
 
     SSLEngine on
     SSLCertificateFile {{ ssl_cert }}

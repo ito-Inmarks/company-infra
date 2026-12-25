@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""管理画面の受け口。既存の site-admin を呼ぶ。公開口には出さない。"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from company_infra.common import load_yaml, read_secret, validate_host  # noqa: E402
+
+SITE_ADMIN = ROOT / "site-admin"
+
+
+def load_config() -> dict:
+    return load_yaml(Path(os.environ.get("SITE_ADMIN_CONFIG", "/opt/site-admin/config.yml")))
+
+
+def site_admin_bin() -> str:
+    local = Path("/usr/local/bin/site-admin")
+    if local.exists():
+        return str(local)
+    return str(SITE_ADMIN)
+
+
+def list_sites(cfg: dict) -> list[dict]:
+    root = Path(cfg["sites_root"])
+    sites: list[dict] = []
+    if not root.exists():
+        return sites
+    for path in sorted(child for child in root.iterdir() if child.is_dir()):
+        secrets = path / "secrets"
+        if not (path / "repo").is_dir():
+            continue
+        sites.append(
+            {
+                "host": path.name,
+                "with_wp": (secrets / "with_wp").exists() and read_secret(secrets / "with_wp") == "on",
+                "with_php": (secrets / "with_php").exists() and read_secret(secrets / "with_php") == "on",
+                "basic_auth": (secrets / "basic_auth").exists() and read_secret(secrets / "basic_auth") == "on",
+                "repo": read_secret(secrets / "repo") if (secrets / "repo").exists() else "",
+            }
+        )
+    return sites
+
+
+def run_admin(args: list[str], timeout: int = 1800) -> dict:
+    env = os.environ.copy()
+    env.setdefault("SITE_ADMIN_CONFIG", "/opt/site-admin/config.yml")
+    result = subprocess.run(
+        [sys.executable, site_admin_bin(), *args],
+        text=True,
+        capture_output=True,
+        timeout=timeout,
+        env=env,
+    )
+    output = (result.stdout or "") + (("\n" + result.stderr) if result.stderr else "")
+    return {
+        "ok": result.returncode in (0, 2),
+        "code": result.returncode,
+        "output": output.strip(),
+    }
+
+
+def agent_backup(cfg: dict) -> dict:
+    import urllib.error
+    import urllib.request
+
+    token = read_secret(Path(cfg["backend_agent_token_file"]))
+    req = urllib.request.Request(
+        cfg["backend_agent_url"].rstrip("/") + "/v1/backup",
+        data=b"{}",
+        headers={
+            "Content-Type": "application/json",
+            "X-Wp-Agent-Token": token,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=1800) as res:
+            payload = json.loads(res.read().decode("utf-8"))
+            return {"ok": True, "code": 0, "output": json.dumps(payload, ensure_ascii=False)}
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        return {"ok": False, "code": exc.code, "output": body}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "code": 1, "output": str(exc)}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def _json(self, code: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _payload(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        if not raw:
+            return {}
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("JSON オブジェクトにしてください")
+        return data
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.split("?", 1)[0] != "/api/status":
+            self._json(404, {"error": "not found"})
+            return
+        cfg = load_config()
+        self._json(
+            200,
+            {
+                "env_name": cfg.get("env_name", ""),
+                "admin_host": cfg.get("admin_host", ""),
+                "sites": list_sites(cfg),
+            },
+        )
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        try:
+            payload = self._payload()
+            cfg = load_config()
+            if path == "/api/prepare":
+                result = run_admin(["prepare", "--host", payload["host"], "--repo", payload["repo"]], timeout=60)
+            elif path == "/api/create":
+                args = ["create", "--host", payload["host"], "--repo", payload["repo"]]
+                if payload.get("with_wp"):
+                    args.append("--with-wp")
+                if payload.get("with_php"):
+                    args.append("--with-php")
+                result = run_admin(args, timeout=1800)
+            elif path == "/api/pull":
+                result = run_admin(["pull", "--host", validate_host(payload["host"])], timeout=300)
+            elif path == "/api/theme":
+                result = run_admin(["theme", "--host", validate_host(payload["host"])], timeout=300)
+            elif path == "/api/publish":
+                result = run_admin(["publish", "--host", validate_host(payload["host"])], timeout=60)
+            elif path == "/api/php":
+                result = run_admin(["php", "--host", validate_host(payload["host"])], timeout=300)
+            elif path == "/api/plugin":
+                host = validate_host(payload["host"])
+                filename = Path(str(payload.get("file", "plugin.zip"))).name
+                raw = payload.get("content_b64", "")
+                if not filename.endswith(".zip") or not raw:
+                    raise ValueError("プラグインは zip で上げます")
+                import base64
+
+                with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp:
+                    tmp.write(base64.b64decode(raw))
+                    tmp_path = tmp.name
+                try:
+                    result = run_admin(["plugin", "--host", host, "--file", tmp_path], timeout=300)
+                finally:
+                    Path(tmp_path).unlink(missing_ok=True)
+            elif path == "/api/image-replace":
+                result = run_admin(["image-replace"], timeout=1800)
+            elif path == "/api/front-image-replace":
+                result = run_admin(["front-image-replace"], timeout=1800)
+            elif path == "/api/backup":
+                result = agent_backup(cfg)
+            else:
+                self._json(404, {"error": "not found"})
+                return
+            self._json(200 if result["ok"] else 409, result)
+        except KeyError as exc:
+            self._json(400, {"ok": False, "output": f"指定が足りません: {exc}"})
+        except Exception as exc:  # noqa: BLE001
+            self._json(400, {"ok": False, "output": str(exc)})
+
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
+
+
+def main() -> None:
+    cfg = load_config()
+    bind = str(cfg.get("admin_bind", "127.0.0.1"))
+    port = int(cfg.get("admin_port", 9082))
+    server = ThreadingHTTPServer((bind, port), Handler)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

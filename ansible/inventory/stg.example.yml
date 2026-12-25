@@ -4,6 +4,7 @@ all:
     env_name: stg
     company_domain: hoge.com
     staging_parent_host: test.hoge.com
+    admin_host: admin.test.hoge.com
   children:
     frontend:
       hosts:

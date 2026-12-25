@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""公開 URL とディスクを見て、失敗したら Chatwork へ通知する。"""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+import sys
+
+sys.path.insert(0, str(ROOT))
+
+from company_infra.common import load_yaml, read_secret  # noqa: E402
+from company_infra.notify import notify_failure  # noqa: E402
+
+STATE_PATH = Path("/var/lib/company-watch/state.json")
+REPEAT_SECONDS = 6 * 60 * 60
+
+
+def load_config() -> dict:
+    for candidate in (
+        os.environ.get("SITE_ADMIN_CONFIG"),
+        os.environ.get("WP_AGENT_CONFIG"),
+        "/opt/site-admin/config.yml",
+        "/opt/wp-agent/config.yml",
+    ):
+        if not candidate:
+            continue
+        path = Path(candidate)
+        if path.exists():
+            return load_yaml(path)
+    raise SystemExit("監視用の設定がありません")
+
+
+def disk_failures(paths: list[str], warn_percent: int) -> list[str]:
+    failed: list[str] = []
+    for raw in paths:
+        path = Path(raw)
+        if not path.exists():
+            continue
+        usage = os.statvfs(path)
+        total = usage.f_blocks * usage.f_frsize
+        if total <= 0:
+            continue
+        used = total - (usage.f_bavail * usage.f_frsize)
+        percent = int(used * 100 / total)
+        if percent >= warn_percent:
+            failed.append(f"ディスク {path} が {percent}% です")
+    return failed
+
+
+def resolved_ips(host: str) -> set[str]:
+    found: set[str] = set()
+    try:
+        for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
+            found.add(item[4][0])
+    except socket.gaierror:
+        return set()
+    return found
+
+
+def fetch_status(url: str) -> int:
+    req = urllib.request.Request(url, method="GET", headers={"Connection": "close"})
+    context = ssl.create_default_context()
+    try:
+        with urllib.request.urlopen(req, timeout=20, context=context) as res:
+            res.read()
+            return res.status
+    except urllib.error.HTTPError as exc:
+        exc.read()
+        return exc.code
+
+
+def site_failures(cfg: dict) -> list[str]:
+    sites_root = Path(cfg.get("sites_root", "/srv/sites"))
+    public_ip = str(cfg.get("public_ip", "")).strip()
+    failed: list[str] = []
+    if not sites_root.exists():
+        return failed
+
+    for site in sorted(path for path in sites_root.iterdir() if path.is_dir()):
+        host = site.name
+        secrets = site / "secrets"
+        if not (site / "repo").is_dir() or not secrets.is_dir():
+            continue
+        ips = resolved_ips(host)
+        if not ips:
+            continue
+        if public_ip and public_ip not in ips:
+            failed.append(f"{host}: DNS がこのサーバを向いていません")
+            continue
+
+        auth_on = (secrets / "basic_auth").exists() and read_secret(secrets / "basic_auth") == "on"
+        with_wp = (secrets / "with_wp").exists() and read_secret(secrets / "with_wp") == "on"
+        paths = ["/"]
+        if with_wp:
+            paths.append("/wp/wp-json/")
+        for path in paths:
+            try:
+                status = fetch_status(f"https://{host}{path}")
+            except (urllib.error.URLError, TimeoutError, OSError, ssl.SSLError) as exc:
+                failed.append(f"{host}{path}: {exc}")
+                continue
+            if auth_on:
+                if status not in {200, 401}:
+                    failed.append(f"{host}{path}: HTTP {status}")
+            elif status != 200:
+                failed.append(f"{host}{path}: HTTP {status}")
+    return failed
+
+
+def load_state() -> dict:
+    if not STATE_PATH.exists():
+        return {}
+    try:
+        data = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_state(failures: list[str], notified_at: float) -> None:
+    STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    STATE_PATH.write_text(
+        json.dumps({"failures": failures, "notified_at": notified_at}, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def main() -> None:
+    cfg = load_config()
+    warn_percent = int(cfg.get("disk_warn_percent", 85))
+    role = str(cfg.get("role", ""))
+    failures: list[str] = []
+    if role == "frontend":
+        failures.extend(site_failures(cfg))
+        failures.extend(
+            disk_failures(
+                ["/", str(cfg.get("sites_root", "/srv/sites")), "/var/cache/company-rest"],
+                warn_percent,
+            )
+        )
+    else:
+        failures.extend(
+            disk_failures(
+                [
+                    "/",
+                    str(cfg.get("wp_root", "/srv/wp")),
+                    "/srv/db",
+                    "/var/backups/sites",
+                ],
+                warn_percent,
+            )
+        )
+
+    state = load_state()
+    previous = list(state.get("failures") or [])
+    last_notified = float(state.get("notified_at") or 0)
+    now = time.time()
+
+    if not failures:
+        if previous:
+            save_state([], 0)
+        print("watch ok")
+        return
+
+    detail = "\n".join(failures)
+    print(detail)
+    should_notify = failures != previous or (now - last_notified) >= REPEAT_SECONDS
+    if should_notify:
+        try:
+            notify_failure("外形またはディスクの監視に失敗しました", detail)
+        except SystemExit as exc:
+            print(exc, file=sys.stderr)
+        save_state(failures, now)
+    else:
+        save_state(failures, last_notified)
+    raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

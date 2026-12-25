@@ -131,6 +131,7 @@
       backup_keep_days: {{ backup_keep_days }}
       backup_remote: "{{ backup_remote }}"
       wp_cli_image: {{ wp_cli_image }}
+      disk_warn_percent: {{ disk_warn_percent }}
 
 - name: wp-agent systemd
   ansible.builtin.copy:
@@ -194,6 +195,7 @@
     - backup-sites
     - backup-restore
     - wp-image-replace
+    - site-watch
 
 - name: バックアップ cron
   ansible.builtin.copy:
@@ -203,6 +205,15 @@
       SHELL=/bin/bash
       PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       30 2 * * * root /usr/local/bin/backup-sites --out /var/backups/sites >/var/log/site-admin/backup-sites.log 2>&1
+
+- name: ディスク監視 cron
+  ansible.builtin.copy:
+    dest: /etc/cron.d/site-watch
+    mode: "0644"
+    content: |
+      SHELL=/bin/bash
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      */5 * * * * root /usr/local/bin/site-watch >/var/log/site-admin/site-watch.log 2>&1
 
 - name: WP 作成口はフロントだけ
   ansible.builtin.command: "ufw allow from {{ frontend_private_ip }} to any port 9080 proto tcp"

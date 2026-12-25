@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import os
+import re
 import shutil
 import sys
 import time
@@ -164,7 +166,143 @@ def wp_cli(cfg: dict, host: str, args: list[str]) -> None:
     )
 
 
-def install_wordpress(cfg: dict, host: str, frontend_url: str, admin_pass: str, editor_user: str, editor_pass: str) -> None:
+THEME_SLUG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+THEME_ARCHIVE_MAX = 50 * 1024 * 1024
+
+
+def theme_slug(value: str) -> str:
+    name = str(value or "").strip()
+    if not THEME_SLUG_RE.match(name):
+        raise ValueError(f"テーマ名が不正です: {value}")
+    return name
+
+
+def site_themes_dir(cfg: dict, host: str) -> Path:
+    return Path(cfg["wp_root"]) / host / "wp-content" / "themes"
+
+
+def write_active_theme(cfg: dict, host: str, active_theme: str) -> None:
+    write_secret(Path(cfg["wp_root"]) / host / "active_theme", active_theme)
+
+
+def read_active_theme(cfg: dict, host: str) -> str:
+    path = Path(cfg["wp_root"]) / host / "active_theme"
+    if path.exists():
+        return theme_slug(read_secret(path))
+    return "company-headless"
+
+
+def validate_theme_tree(themes_dir: Path, active_theme: str) -> None:
+    names = []
+    if not themes_dir.is_dir():
+        raise ValueError("テーマがありません")
+    for child in sorted(themes_dir.iterdir()):
+        if child.name.startswith("."):
+            continue
+        if child.is_symlink() or not child.is_dir():
+            raise ValueError("テーマはディレクトリだけ置けます")
+        theme_slug(child.name)
+        style = child / "style.css"
+        if not style.is_file() or style.is_symlink():
+            raise ValueError(f"{child.name} に style.css がありません")
+        for path in child.rglob("*"):
+            if path.is_symlink():
+                raise ValueError("テーマにシンボリックリンクは置けません")
+        names.append(child.name)
+    if not names:
+        raise ValueError("テーマがありません")
+    if active_theme not in names:
+        raise ValueError(f"有効化するテーマがありません: {active_theme}")
+
+
+def extract_theme_archive(raw: bytes, dest: Path) -> None:
+    if len(raw) > THEME_ARCHIVE_MAX:
+        raise ValueError("テーマが大きすぎます")
+    dest.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        names = [name for name in zf.namelist() if name and not name.endswith("/")]
+        if not names:
+            raise ValueError("テーマの zip が空です")
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            if not name or name.endswith("/"):
+                continue
+            parts = Path(name).parts
+            if name.startswith("/") or ".." in parts or not parts:
+                raise ValueError("テーマの zip が不正です")
+            theme_slug(parts[0])
+            mode = (info.external_attr >> 16) & 0o170000
+            if mode == 0o120000:
+                raise ValueError("テーマにシンボリックリンクは置けません")
+            target = (dest / name).resolve()
+            if not str(target).startswith(str(dest.resolve())):
+                raise ValueError("テーマの zip が不正です")
+        zf.extractall(dest)
+
+
+def replace_site_themes(cfg: dict, host: str, raw: bytes, active_theme: str) -> None:
+    host = validate_host(host)
+    active_theme = theme_slug(active_theme)
+    site_root = Path(cfg["wp_root"]) / host
+    themes = site_themes_dir(cfg, host)
+    if not themes.parent.is_dir():
+        raise ValueError(f"サイトがありません: {host}")
+    staging = site_root / "themes-staging"
+    previous = site_root / "themes-prev"
+    if staging.exists():
+        shutil.rmtree(staging)
+    if previous.exists():
+        shutil.rmtree(previous)
+    extract_theme_archive(raw, staging)
+    validate_theme_tree(staging, active_theme)
+    if themes.exists():
+        themes.rename(previous)
+    staging.rename(themes)
+    if previous.exists():
+        shutil.rmtree(previous)
+    write_active_theme(cfg, host, active_theme)
+
+
+def apply_theme_archive(cfg: dict, host: str, archive_b64: str, active_theme: str) -> str:
+    host = validate_host(host)
+    raw = base64.b64decode(archive_b64)
+    themes = site_themes_dir(cfg, host)
+    previous_copy = Path(cfg["wp_root"]) / host / "themes-rollback"
+    if previous_copy.exists():
+        shutil.rmtree(previous_copy)
+    if themes.exists():
+        shutil.copytree(themes, previous_copy)
+    old_active = read_active_theme(cfg, host)
+    try:
+        replace_site_themes(cfg, host, raw, active_theme)
+        wp_cli(cfg, host, ["theme", "activate", theme_slug(active_theme)])
+    except Exception:
+        if previous_copy.exists():
+            if themes.exists():
+                shutil.rmtree(themes)
+            previous_copy.rename(themes)
+            write_active_theme(cfg, host, old_active)
+            try:
+                wp_cli(cfg, host, ["theme", "activate", old_active])
+            except Exception:
+                pass
+        raise
+    finally:
+        if previous_copy.exists():
+            shutil.rmtree(previous_copy, ignore_errors=True)
+    purge_cache(cfg, host)
+    return theme_slug(active_theme)
+
+
+def install_wordpress(
+    cfg: dict,
+    host: str,
+    frontend_url: str,
+    admin_pass: str,
+    editor_user: str,
+    editor_pass: str,
+    active_theme: str,
+) -> None:
     wp_cli(
         cfg,
         host,
@@ -179,7 +317,7 @@ def install_wordpress(cfg: dict, host: str, frontend_url: str, admin_pass: str, 
             "--skip-email",
         ],
     )
-    wp_cli(cfg, host, ["theme", "activate", "company-headless"])
+    wp_cli(cfg, host, ["theme", "activate", theme_slug(active_theme)])
     wp_cli(cfg, host, ["option", "update", "timezone_string", "Asia/Tokyo"])
     wp_cli(cfg, host, ["option", "update", "blog_public", "0"])
     wp_cli(
@@ -231,7 +369,7 @@ def write_theme_file(cfg: dict, host: str, relative: str, content: str) -> None:
     host = validate_host(host)
     if relative not in {"functions.php", "style.css"}:
         raise ValueError("上げられるのは functions.php と style.css だけです")
-    dest = Path(cfg["wp_root"]) / host / "wp-content" / "themes" / "company-headless" / relative
+    dest = site_themes_dir(cfg, host) / read_active_theme(cfg, host) / relative
     if not dest.parent.is_dir():
         raise ValueError(f"サイトがありません: {host}")
     dest.write_text(content, encoding="utf-8")
@@ -294,10 +432,19 @@ def create_site(cfg: dict, payload: dict) -> dict:
         wp_content = site_root / "wp-content"
         for name in ("themes", "plugins", "uploads"):
             ensure_dir(wp_content / name)
-        theme_src = Path(cfg["templates_root"]) / "theme" / "company-headless"
-        theme_dest = wp_content / "themes" / "company-headless"
-        if theme_src.is_dir():
-            shutil.copytree(theme_src, theme_dest, dirs_exist_ok=True)
+        active_theme = "company-headless"
+        themes_zip_b64 = str(payload.get("themes_zip_b64") or "").strip()
+        if themes_zip_b64:
+            active_theme = theme_slug(payload.get("active_theme") or "")
+            raw = base64.b64decode(themes_zip_b64)
+            extract_theme_archive(raw, wp_content / "themes")
+            validate_theme_tree(wp_content / "themes", active_theme)
+        else:
+            theme_src = Path(cfg["templates_root"]) / "theme" / "company-headless"
+            theme_dest = wp_content / "themes" / "company-headless"
+            if theme_src.is_dir():
+                shutil.copytree(theme_src, theme_dest, dirs_exist_ok=True)
+        write_active_theme(cfg, host, active_theme)
 
         create_database(cfg, db_name, db_user, db_password)
         write_secret(site_root / "db_password", db_password)
@@ -334,7 +481,7 @@ def create_site(cfg: dict, payload: dict) -> dict:
         )
         run(["docker", "compose", "-f", str(site_root / "compose.yml"), "up", "-d"])
         wait_for_wp(str(cfg["bind_ip"]), port, host)
-        install_wordpress(cfg, host, frontend_url, admin_pass, editor_user, editor_pass)
+        install_wordpress(cfg, host, frontend_url, admin_pass, editor_user, editor_pass, active_theme)
     except Exception:
         delete_site(cfg, host)
         raise
@@ -346,6 +493,7 @@ def create_site(cfg: dict, payload: dict) -> dict:
         "port": port,
         "editor_user": editor_user,
         "editor_pass": editor_pass,
+        "active_theme": active_theme,
     }
 
 
@@ -382,6 +530,15 @@ class Handler(BaseHTTPRequestHandler):
                 delete_site(load_config(), payload["host"])
                 self._json(200, {"deleted": True})
                 return
+            if self.path == "/v1/themes":
+                applied = apply_theme_archive(
+                    load_config(),
+                    payload["host"],
+                    payload.get("archive_b64", ""),
+                    payload.get("active_theme", ""),
+                )
+                self._json(200, {"updated": True, "active_theme": applied})
+                return
             if self.path == "/v1/theme":
                 write_theme_file(
                     load_config(),
@@ -403,6 +560,10 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/v1/images/replace":
                 run([sys.executable, str(ROOT / "wp-image-replace")])
                 self._json(200, {"replaced": True})
+                return
+            if self.path == "/v1/backup":
+                run([sys.executable, str(ROOT / "backup-sites"), "--out", "/var/backups/sites"])
+                self._json(200, {"backed_up": True})
                 return
             self._json(404, {"error": "not found"})
         except ValueError as exc:

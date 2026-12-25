@@ -3,9 +3,19 @@ site_admin_root: /opt/site-admin
 frontend_sites_root: /srv/sites
 backend_wp_root: /srv/wp
 backend_db_root: /srv/db
-wp_image: wordpress:7.2-php8.6-apache
-wp_cli_image: wordpress:cli-php8.6
+wp_image: "wordpress:7.2-php8.6-apache@sha256:d6ac14e0717dcd030bb7438c294c630fe8d8e0b9257cea5d6d762a9a75ff5410"
+wp_cli_image: "wordpress:cli-php8.6@sha256:8e82733c0547551e639bcb6f0dbc76534afa4c6957a84d94bbb43944ae531b0f"
 wp_mem_limit: 256m
+front_static_image: "httpd:2.4@sha256:1d8c9f08f254f0c26dd44956602919754ee47cc82290f6ab57ea8b89ee9490fc"
+front_php_image: "php:8.6-apache@sha256:2d32fba858407e43fb6693f2c90054dede2f4277c74380910c4482f4091491ac"
+front_port_start: 18080
+front_mem_limit: 128m
+front_php_mem_limit: 256m
 backup_keep_days: 7
+disk_warn_percent: 85
 certbot_email: infra@hoge.com
 backup_remote: ""
+# VPS 設定を触る人の公開鍵。空のあいだは既存の authorized_keys を残し、パスワード認証も切らない
+ssh_admin_keys: []
+# 緊急 SFTP 用の公開鍵。空のあいだ site-sftp には入れない
+sftp_keys: []

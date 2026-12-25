@@ -19,6 +19,10 @@ def main() -> None:
     (public_html / "index.html").write_text("ok\n", encoding="utf-8")
     (public_html / "assets").mkdir()
     (public_html / "assets" / "app.js").write_text("console.log('ok')\n", encoding="utf-8")
+    theme_dir = repo / "_wp" / "wp-content" / "themes" / "hoge-site"
+    theme_dir.mkdir(parents=True)
+    (theme_dir / "style.css").write_text("/*\nTheme Name: Hoge Site\n*/\n", encoding="utf-8")
+    (theme_dir / "functions.php").write_text("<?php\n", encoding="utf-8")
     subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
     subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
     subprocess.run(
@@ -74,14 +78,16 @@ def main() -> None:
     if result.returncode != 0:
         print(result.stderr)
         raise SystemExit(result.returncode)
+    if "active_theme=hoge-site" not in result.stdout:
+        raise SystemExit("作成時に _wp のテーマが選ばれていません")
+    cloned_theme = sites_root / "hoge-site.test.hoge.com" / "repo" / "_wp" / "wp-content" / "themes" / "hoge-site" / "style.css"
+    if not cloned_theme.is_file():
+        raise SystemExit("clone に _wp のテーマがありません")
 
     conf = sites_root / "hoge-site.test.hoge.com" / "hoge-site.test.hoge.com.conf"
     text = conf.read_text(encoding="utf-8")
     required = [
-        "DocumentRoot",
-        "public_html",
-        "AllowOverride All",
-        "ProxyPassReverse /wp/",
+        "ProxyPass / http://127.0.0.1:",
         "CacheEnable disk",
         "acme-challenge",
         "X-Robots-Tag",
@@ -89,12 +95,20 @@ def main() -> None:
     missing = [item for item in required if item not in text]
     if missing:
         raise SystemExit("VirtualHost に不足があります: " + ", ".join(missing))
+    if "DocumentRoot" in text or "public_html" in text:
+        raise SystemExit("入口の VirtualHost が public_html を直接読んでいます")
     htaccess = sites_root / "hoge-site.test.hoge.com" / "repo" / "public_html" / ".htaccess"
     htaccess_text = htaccess.read_text(encoding="utf-8") if htaccess.exists() else ""
     if "AuthType Basic" not in htaccess_text or "RewriteRule ^wp/" not in htaccess_text:
         raise SystemExit("緊急退避用の Basic 認証が .htaccess にありません")
-    if "repo/public_html" not in text.replace("\\", "/"):
-        raise SystemExit("DocumentRoot が public_html ではありません")
+    compose = sites_root / "hoge-site.test.hoge.com" / "compose.yml"
+    compose_text = compose.read_text(encoding="utf-8") if compose.exists() else ""
+    if "public_html" not in compose_text.replace("\\", "/") or "httpd:2.4@sha256:" not in compose_text:
+        raise SystemExit("静的サイトのコンテナ定義がありません")
+    apache_conf = sites_root / "hoge-site.test.hoge.com" / "apache.conf"
+    apache_text = apache_conf.read_text(encoding="utf-8") if apache_conf.exists() else ""
+    if "AllowOverride All" not in apache_text:
+        raise SystemExit("コンテナ側が .htaccess を読んでいません")
     print(f"dry-run ok: {work}")
 
 

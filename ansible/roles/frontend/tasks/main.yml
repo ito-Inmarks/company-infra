@@ -7,8 +7,17 @@
       - python3-certbot-apache
       - openssh-server
       - dnsutils
+      - docker.io
+      - docker-compose-v2
+      - iptables
     state: present
     update_cache: true
+
+- name: Docker 起動
+  ansible.builtin.service:
+    name: docker
+    state: started
+    enabled: true
 
 - name: Apache モジュール
   ansible.builtin.command: "a2enmod {{ item }}"
@@ -50,7 +59,17 @@
     state: directory
     owner: root
     group: www-data
-    mode: "0750"
+    mode: "0755"
+
+- name: フロントの静的イメージ
+  ansible.builtin.command: "docker pull {{ front_static_image }}"
+  register: front_static_pull
+  changed_when: "'Downloaded newer image' in front_static_pull.stdout or 'Pull complete' in front_static_pull.stdout"
+
+- name: フロントの PHP イメージ
+  ansible.builtin.command: "docker pull {{ front_php_image }}"
+  register: front_php_pull
+  changed_when: "'Downloaded newer image' in front_php_pull.stdout or 'Pull complete' in front_php_pull.stdout"
 
 - name: 緊急 SFTP グループ
   ansible.builtin.group:
@@ -75,11 +94,14 @@
     group: root
     mode: "0755"
 
+- name: 緊急 SFTP で配る公開鍵
+  ansible.builtin.set_fact:
+    sftp_keys_effective: "{{ sftp_keys | default([]) | map('trim') | reject('equalto', '') | list }}"
+
 - name: 緊急 SFTP の authorized_keys
   ansible.builtin.copy:
     dest: /etc/ssh/sftp-authorized_keys/site-sftp
-    content: ""
-    force: false
+    content: "{% if sftp_keys_effective %}{{ sftp_keys_effective | join('\n') }}\n{% endif %}"
     owner: root
     group: root
     mode: "0644"
@@ -109,6 +131,18 @@
     src: "{{ playbook_dir }}/../../templates/"
     dest: "{{ site_admin_root }}/templates/"
 
+- name: 管理画面ディレクトリ
+  ansible.builtin.file:
+    path: "{{ site_admin_root }}/admin"
+    state: directory
+    mode: "0755"
+
+- name: 管理画面の静的ファイル
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../admin/"
+    dest: "{{ site_admin_root }}/admin/"
+    mode: "0644"
+
 - name: site-admin コマンド
   ansible.builtin.file:
     src: "{{ site_admin_root }}/site-admin"
@@ -126,6 +160,7 @@
     - certbot-issue-stg
     - certbot-dns-auth
     - certbot-dns-cleanup
+    - site-watch
 
 - name: 通知設定
   ansible.builtin.copy:
@@ -213,6 +248,15 @@
       PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
       15 3 * * * root /usr/local/bin/certbot-renew >/var/log/site-admin/certbot-renew.log 2>&1
 
+- name: 外形とディスクの監視 cron
+  ansible.builtin.copy:
+    dest: /etc/cron.d/site-watch
+    mode: "0644"
+    content: |
+      SHELL=/bin/bash
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      */5 * * * * root /usr/local/bin/site-watch >/var/log/site-admin/site-watch.log 2>&1
+
 
 - name: フロント設定
   ansible.builtin.copy:
@@ -231,6 +275,17 @@
       htpasswd_root: /etc/apache2/company-auth
       staging_parent_host: {{ staging_parent_host }}
       certbot_email: {{ certbot_email }}
+      front_static_image: {{ front_static_image }}
+      front_php_image: {{ front_php_image }}
+      front_port_start: {{ front_port_start }}
+      front_mem_limit: {{ front_mem_limit }}
+      front_php_mem_limit: {{ front_php_mem_limit }}
+      public_ip: {{ ansible_host }}
+      disk_warn_percent: {{ disk_warn_percent }}
+      admin_host: {{ admin_host }}
+      admin_bind: 127.0.0.1
+      admin_port: 9082
+      admin_root: {{ site_admin_root }}/admin
 
 - name: root の SSH ディレクトリ
   ansible.builtin.file:
@@ -260,8 +315,145 @@
   ansible.builtin.command: "ufw allow from {{ hostvars[groups['backend'][0]].private_ip }} to any port 9081 proto tcp"
   changed_when: false
 
+- name: 配信コンテナの中継先制限
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/front-egress.service
+    content: |
+      [Unit]
+      Description: company front container egress
+      After: docker.service
+      Requires: docker.service
+
+      [Service]
+      Type: oneshot
+      ExecStart=/usr/local/bin/site-admin front-egress
+      RemainAfterExit: yes
+
+      [Install]
+      WantedBy: multi-user.target
+
+- name: 配信コンテナの中継先制限を有効化
+  ansible.builtin.systemd:
+    name: front-egress
+    state: started
+    enabled: true
+    daemon_reload: true
+
+- name: 管理画面の認証情報
+  ansible.builtin.shell: |
+    set -euo pipefail
+    secret={{ site_admin_root }}/secrets/admin-basic
+    if [ ! -f "$secret" ]; then
+      umask 077
+      pass=$(openssl rand -hex 12)
+      printf 'staff\n%s\n' "$pass" > "$secret"
+    fi
+  args:
+    executable: /bin/bash
+
+- name: 管理画面の htpasswd
+  ansible.builtin.shell: |
+    set -euo pipefail
+    secret={{ site_admin_root }}/secrets/admin-basic
+    user=$(sed -n '1p' "$secret")
+    pass=$(sed -n '2p' "$secret")
+    htpasswd -bBc /etc/apache2/company-auth/admin.htpasswd "$user" "$pass"
+    chgrp www-data /etc/apache2/company-auth/admin.htpasswd
+    chmod 640 /etc/apache2/company-auth/admin.htpasswd
+  args:
+    executable: /bin/bash
+
+- name: 管理画面の受け口
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/site-admin-web.service
+    content: |
+      [Unit]
+      Description: company admin UI API
+      After: network.target
+
+      [Service]
+      Type: simple
+      ExecStart: /usr/bin/python3 {{ site_admin_root }}/site-admin-web
+      Restart: always
+      User: root
+
+      [Install]
+      WantedBy: multi-user.target
+
+- name: 管理画面の受け口を起動
+  ansible.builtin.systemd:
+    name: site-admin-web
+    state: restarted
+    enabled: true
+    daemon_reload: true
+
+- name: 管理画面の証明書を確認
+  ansible.builtin.stat:
+    path: "{{ '/etc/letsencrypt/live/' + (staging_parent_host if env_name == 'stg' else admin_host) + '/fullchain.pem' }}"
+  register: admin_cert
+
+- name: 管理画面の VirtualHost
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../../templates/apache/admin.conf.j2"
+    dest: "/etc/apache2/sites-available/{{ admin_host }}.conf"
+  vars:
+    acme_root: /var/www/acme
+    admin_root: "{{ site_admin_root }}/admin"
+    admin_port: 9082
+    admin_htpasswd: /etc/apache2/company-auth/admin.htpasswd
+    noindex: "{{ env_name == 'stg' }}"
+    ssl_enabled: "{{ admin_cert.stat.exists }}"
+    ssl_cert: "{{ '/etc/letsencrypt/live/' + (staging_parent_host if env_name == 'stg' else admin_host) + '/fullchain.pem' }}"
+    ssl_key: "{{ '/etc/letsencrypt/live/' + (staging_parent_host if env_name == 'stg' else admin_host) + '/privkey.pem' }}"
+  notify: apache reload
+
+- name: 管理画面の VirtualHost を有効化
+  ansible.builtin.command: "a2ensite {{ admin_host }}"
+  register: admin_site
+  changed_when: admin_site.rc == 0
+  notify: apache reload
+
 - name: Apache 起動
   ansible.builtin.service:
     name: apache2
     state: started
     enabled: true
+
+- name: 管理画面の VirtualHost を反映
+  ansible.builtin.meta: flush_handlers
+
+- name: 本番の管理画面証明書
+  ansible.builtin.command: >
+    certbot certonly --webroot
+    -w /var/www/acme
+    -d {{ admin_host }}
+    --email {{ certbot_email }}
+    --agree-tos
+    --non-interactive
+    --keep-until-expiring
+  when:
+    - env_name != 'stg'
+    - not admin_cert.stat.exists
+  register: admin_certbot
+  failed_when: false
+
+- name: 管理画面の証明書を再確認
+  ansible.builtin.stat:
+    path: "{{ '/etc/letsencrypt/live/' + (staging_parent_host if env_name == 'stg' else admin_host) + '/fullchain.pem' }}"
+  register: admin_cert
+
+- name: 証明書取得後の管理画面 VirtualHost
+  ansible.builtin.template:
+    src: "{{ playbook_dir }}/../../templates/apache/admin.conf.j2"
+    dest: "/etc/apache2/sites-available/{{ admin_host }}.conf"
+  vars:
+    acme_root: /var/www/acme
+    admin_root: "{{ site_admin_root }}/admin"
+    admin_port: 9082
+    admin_htpasswd: /etc/apache2/company-auth/admin.htpasswd
+    noindex: "{{ env_name == 'stg' }}"
+    ssl_enabled: "{{ admin_cert.stat.exists }}"
+    ssl_cert: "{{ '/etc/letsencrypt/live/' + (staging_parent_host if env_name == 'stg' else admin_host) + '/fullchain.pem' }}"
+    ssl_key: "{{ '/etc/letsencrypt/live/' + (staging_parent_host if env_name == 'stg' else admin_host) + '/privkey.pem' }}"
+  when: admin_cert.stat.exists
+  notify: apache reload

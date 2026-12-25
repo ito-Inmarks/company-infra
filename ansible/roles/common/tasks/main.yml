@@ -38,3 +38,45 @@
 - name: ファイアウォールを有効化
   ansible.builtin.command: ufw --force enable
   changed_when: false
+
+- name: SSH で配る公開鍵
+  ansible.builtin.set_fact:
+    ssh_admin_keys_effective: "{{ ssh_admin_keys | default([]) | map('trim') | reject('equalto', '') | list }}"
+
+- name: root の SSH ディレクトリ
+  ansible.builtin.file:
+    path: /root/.ssh
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: root の authorized_keys
+  ansible.builtin.copy:
+    dest: /root/.ssh/authorized_keys
+    content: "{{ ssh_admin_keys_effective | join('\n') }}\n"
+    owner: root
+    group: root
+    mode: "0600"
+  when: ssh_admin_keys_effective | length > 0
+
+- name: SSH は公開鍵だけにする
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/company-auth.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      PubkeyAuthentication yes
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PermitRootLogin prohibit-password
+  when: ssh_admin_keys_effective | length > 0
+  notify: ssh reload
+
+- name: 公開鍵が空ならパスワード認証を切らない
+  ansible.builtin.file:
+    path: /etc/ssh/sshd_config.d/company-auth.conf
+    state: absent
+  when: ssh_admin_keys_effective | length == 0
+  notify: ssh reload
