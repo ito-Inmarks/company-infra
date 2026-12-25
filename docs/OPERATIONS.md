@@ -16,7 +16,7 @@
 
 | 変更 | 操作 |
 | --- | --- |
-| ニュース、予約投稿、WP 画像、CPT の入稿 | クライアントが WP で更新。pull 不要。更新後に REST キャッシュを捨てる |
+| ニュース、予約投稿、WP 画像、CPT の入稿 | クライアントが WP で更新。pull 不要。更新後に REST キャッシュを捨てる。予約投稿はサーバ cron が 1 分おきに公開し、そのときキャッシュを捨てる |
 | CPT の追加やタイマー設定 | 社内担当がテーマの `functions.php` を編集して上げる。詳細は [CPT.md](CPT.md) |
 | HTML / CSS / JS | 担当が `public_html` を `main` に入れる。管理画面で対象ホストを指定して pull する |
 | 緊急 | SFTP。事後に Git へ戻す |
@@ -24,7 +24,7 @@
 
 pull の中身は `git pull --ff-only origin main` だけです。作業ツリーが汚れていれば失敗します。コマンドの補足は [ADMIN.md](ADMIN.md) にあります。
 
-クライアントは編集者です。WP 管理画面からコア、プラグイン、テーマは更新しません。
+クライアントは編集者です。WP 管理画面からコア、プラグイン、テーマは更新しません。WP 画面からファイルを足せると、入稿権限の事故がサーバ上の PHP 追加につながりやすいからです。プラグインが必要な案件は、社内担当が共通管理画面から zip を上げます。
 
 ## 基盤更新
 
@@ -32,19 +32,19 @@ pull の中身は `git pull --ff-only origin main` だけです。作業ツリ�
 
 ### PHP / WordPress
 
-正本は共通イメージです。版は `ansible/inventory/group_vars/all.yml` の `wp_image` に書きます。現在値は `wordpress:6.7-php8.3-apache` です。
+正本は共通イメージです。版は `ansible/inventory/group_vars/all.yml` の `wp_image` に書きます。現在値は `wordpress:7.2-php8.6-apache` です。
 
 更新手順:
 
 1. stg のバックアップを取る
-2. `wp_image` を新しいタグへ上げる
-3. stg バックエンドの各サイトで、新しいイメージのコンテナへ載せ替える
+2. `wp_image` を新しいタグへ上げ、stg へ Ansible を流す
+3. stg で `site-admin image-replace` を実行し、各サイトのコンテナを載せ替える
 4. REST、uploads、ログイン、予約投稿、プレビューを確認する
 5. 問題なければ本番も同じ手順で載せ替える
 
 `wp-content` と uploads はボリュームに残します。コンテナだけ差し替えます。
 
-失敗したら、直前の `wp_image` へ戻してコンテナを作り直します。DB と uploads はバックアップから戻せます。
+失敗したら、直前の `wp_image` へ戻してコンテナを作り直します。DB、uploads、themes、plugins は `backup-restore` で戻せます。
 
 頻度の目安:
 
@@ -59,12 +59,14 @@ TLS 終端はフロントの Apache です。バックエンドの WP 待受は�
 
 | 環境 | 対象 | 取得方法 |
 | --- | --- | --- |
-| stg | `*.test.hoge.com` | DNS-01。初回にワイルドカードを取る |
+| stg | `*.test.hoge.com` | DNS-01。ConoHa DNS API で TXT を置き、初回にワイルドカードを取る。証明書名は `test.hoge.com` |
 | 本番 | `hoge-site.com` | サイト作成時に取得する |
 
 Basic 認証中でも、`/.well-known/acme-challenge/` は認証除外です。ここを塞ぐと更新できません。
 
-自動更新は `certbot-renew` が行います。失敗したら Chatwork の社内ルームへ通知し、期限切れのまま放置しません。通知の詳細は [NOTIFY.md](NOTIFY.md) を見てください。
+自動更新は `certbot-renew` が行います。更新したら Apache を再読み込みします。失敗したら Chatwork の社内ルームへ通知し、期限切れのまま放置しません。通知の詳細は [NOTIFY.md](NOTIFY.md) を見てください。
+
+stg の初回取得は、`/opt/site-admin/secrets/conoha-api.yml` に API 情報を入れたあと `certbot-issue-stg` を実行します。
 
 確認項目:
 
@@ -102,7 +104,9 @@ CPT を `functions.php` に書くのは、移管でも有利です。プラグ�
 - プライベートネットワーク
 - ムームードメインのネームサーバー変更
 - 既存ドメインの MX 移設
-- 証明書の初回取得
-- `wp_image` 更新後の一括載せ替え
 - 管理画面
 - サイト移管の画面操作
+- オブジェクトストレージの契約と rclone 設定。未設定のあいだバックアップはサーバ内に 7 日残す
+- `/opt/wp-agent/smtp.yml` への SMTP 実値。空のあいだ WP メールは送らない
+- 緊急 SFTP の公開鍵を `/etc/ssh/sftp-authorized_keys/site-sftp` へ置くこと
+- `/opt/site-admin/secrets/conoha-api.yml` への ConoHa API 情報。入れたあと `certbot-issue-stg` で stg のワイルドカードを取る

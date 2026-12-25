@@ -15,7 +15,7 @@
 1. `/srv/sites/{host}/secrets/deploy_key`
 2. `/srv/sites/{host}/repo` へ `main` を clone
 3. `public_html` の存在確認
-4. Basic 認証の htpasswd
+4. Basic 認証の htpasswd を `/etc/apache2/company-auth/{host}.htpasswd` へ置く
 5. `public_html/.htaccess` へ認証と、必要なら `/wp/` 中継を追記
 6. Apache VirtualHost
    - DocumentRoot = `public_html`
@@ -27,9 +27,13 @@
    - WP コンテナ
    - ランダムログインパス
    - Asia/Tokyo
-   - 編集者アカウントは後から発行
+   - WP 本体の初期化
+   - 共通テーマの有効化
+   - 編集者アカウント
+8. 証明書を取る。stg は既存のワイルドカードを使う
+9. HTTPS の VirtualHost を書き、HTTP は HTTPS へ寄せる
 
-失敗したら成功扱いにしません。証明書取得に失敗した場合も同じです。
+失敗したら成功扱いにしません。証明書取得に失敗した場合も同じです。途中まで作ったものは戻します。
 
 証明書と PHP / WP の更新手順は [OPERATIONS.md](OPERATIONS.md) の「基盤更新」にまとめています。
 
@@ -57,4 +61,4 @@ site-admin create \
 - `--repo`: `main` を clone する Git
 - `--with-wp`: バックエンドにそのサイトの WP を作る
 
-登録済みの Deploy key で clone し、Basic 認証、必要なら WP 作成、VirtualHost 生成、Apache 再読み込みまでを順に行います。鍵が未登録のまま create すると、公開鍵を出して止めます。各指定の意味は [ADMIN.md](ADMIN.md) にあります。
+登録済みの Deploy key で clone し、Basic 認証、必要なら WP 作成と初期化、VirtualHost 生成、証明書取得、HTTPS への寄せまでを順に行います。鍵が未登録のまま create すると、公開鍵を出して止めます。各指定の意味は [ADMIN.md](ADMIN.md) にあります。

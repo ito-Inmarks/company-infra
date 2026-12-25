@@ -31,6 +31,7 @@ WordPress は脆弱性が多く、PHP のバージョンアップに伴う保守
 - 操作する人は、SSH やコマンドが使えなくても扱える。日常は管理画面、緊急時は SFTP
 - サイト作成や pull は管理画面から行う。人が指定するのはホスト名、Git、WP の有無。実行はフロント上の定型処理。コマンドはその処理内容の補足
 - クライアントも本番サイトは見る。渡す操作権限は WP 入稿だけで、権限は編集者
+- WP 画面からのプラグイン追加とテーマ編集はしない。入稿権限の事故が任意の PHP 設置につながりやすいため。上げるのは社内の共通管理画面
 
 ## URL
 
@@ -69,11 +70,11 @@ stg は `*.test.hoge.com` を一度 stg フロントへ向ける。サイト追�
 ## 決めた運用値
 
 - タイムゾーン: Asia/Tokyo
-- 予約投稿: サーバ cron で `wp-cron.php` を実行
+- 予約投稿: サーバ cron で 1 分おきに `wp-cron.php` を実行。公開後にそのホストの REST キャッシュを捨てる
 - 公開 REST: フロントでキャッシュ。WP 更新時に捨てる
 - 本番 Git: `main` の pull のみ。push 不可
 - ビルド: 各担当。完成品 `public_html` を `main` に置く。`.htaccess` を使う案件は `public_html` に含めて Git 管理する
-- バックアップ: 毎日、サイト単位、オブジェクトストレージ、7 日。中身は DB、uploads、themes
+- バックアップ: 毎日、サイト単位、オブジェクトストレージ、7 日。中身は DB、uploads、themes、plugins
 - 移管: サイト単位でフロント、`functions.php`、DB、uploads を渡す。WP を持てない相手へは `data/static.json` と `data/media/` へ静的化する。手順は [TRANSFER.md](TRANSFER.md)
 - SSH: 公開鍵を登録した人だけ
 - DNS: 登録はムームードメイン、運用は ConoHa DNS

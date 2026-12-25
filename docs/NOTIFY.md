@@ -22,6 +22,7 @@ Chatwork API に、API 専用の追加料金はありません。フリープラ
 - サイト作成失敗
 - `git pull` 失敗
 - PHP / WP イメージ載せ替え失敗
+- 予約投稿用の wp-cron 失敗
 
 ## 設定
 
@@ -60,5 +61,5 @@ notify-chatwork --message "[infra] 通知テスト"
 certbot-renew
 ```
 
-このコマンドは `certbot renew` を実行し、失敗したら Chatwork へ送ります。cron も同じコマンドを使います。
+このコマンドは `certbot renew` を実行し、更新したら Apache を再読み込みします。失敗したら Chatwork へ送ります。cron も同じコマンドを使います。
 

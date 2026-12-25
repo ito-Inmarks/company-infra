@@ -2,3 +2,8 @@
   ansible.builtin.service:
     name: apache2
     state: reloaded
+
+- name: ssh reload
+  ansible.builtin.service:
+    name: ssh
+    state: reloaded

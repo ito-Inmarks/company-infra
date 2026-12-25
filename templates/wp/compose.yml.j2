@@ -20,12 +20,13 @@ services:
         define('DISALLOW_FILE_EDIT', true);
         define('DISALLOW_FILE_MODS', true);
         define('AUTOMATIC_UPDATER_DISABLED', true);
-      SMTP_HOST: {{ smtp_host }}
+        define('DISABLE_WP_CRON', true);
+      SMTP_HOST: "{{ smtp_host }}"
       SMTP_PORT: "{{ smtp_port }}"
-      SMTP_USER: {{ smtp_user }}
-      SMTP_PASSWORD: {{ smtp_password }}
-      SMTP_SECURE: {{ smtp_secure }}
-      SMTP_FROM: {{ smtp_from }}
+      SMTP_USER: "{{ smtp_user }}"
+      SMTP_PASSWORD: "{{ smtp_password }}"
+      SMTP_SECURE: "{{ smtp_secure }}"
+      SMTP_FROM: "{{ smtp_from }}"
       CACHE_PURGE_URL: {{ cache_purge_url }}
       CACHE_PURGE_TOKEN: {{ cache_purge_token }}
       CACHE_PURGE_HOST: {{ frontend_host }}

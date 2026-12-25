@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,9 +14,13 @@ sys.path.insert(0, str(ROOT))
 
 from company_infra.common import load_yaml, read_secret  # noqa: E402
 
-
 def load_config() -> dict:
     return load_yaml(Path(os.environ.get("CACHE_PURGE_CONFIG", "/opt/site-admin/cache-purge.yml")))
+
+
+def header_has_host(data: bytes, host: str) -> bool:
+    pattern = rb"(^|[^a-z0-9.-])" + re.escape(host.encode("utf-8")) + rb"([^a-z0-9.-]|$)"
+    return re.search(pattern, data.lower()) is not None
 
 
 def purge_cache(cache_root: Path, host: str) -> int:
@@ -23,11 +28,10 @@ def purge_cache(cache_root: Path, host: str) -> int:
         cache_root.mkdir(parents=True, exist_ok=True)
         return 0
 
-    needle = host.lower().encode("utf-8")
     removed = 0
     for header in cache_root.rglob("*.header"):
         data = header.read_bytes()
-        if needle not in data.lower():
+        if not header_has_host(data, host):
             continue
         header.unlink(missing_ok=True)
         data_file = header.with_suffix(".data")

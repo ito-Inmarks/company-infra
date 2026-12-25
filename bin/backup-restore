@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""サイト単位のバックアップから DB、uploads、themes、plugins を戻す。"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from company_infra.common import db_ident, load_yaml, validate_host  # noqa: E402
+from company_infra.notify import notify_failure  # noqa: E402
+
+
+def mariadb_root_password(cfg: dict) -> str:
+    for line in Path(cfg["mariadb_env"]).read_text(encoding="utf-8").splitlines():
+        if line.startswith("MARIADB_ROOT_PASSWORD="):
+            return line.split("=", 1)[1].strip()
+    raise SystemExit("MariaDB root パスワードがありません")
+
+
+def restore_db(password: str, db_name: str, dump: Path) -> None:
+    sql = dump.read_text(encoding="utf-8")
+    proc = subprocess.run(
+        [
+            "docker",
+            "exec",
+            "-i",
+            "company-mariadb",
+            "mariadb",
+            "-uroot",
+            f"-p{password}",
+            db_name,
+        ],
+        input=sql,
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(proc.stderr.strip() or "DB の復元に失敗しました")
+
+
+def restore_tar(archive: Path, dest: Path) -> None:
+    if dest.exists():
+        for child in dest.iterdir():
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+    dest.mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive, "r:gz") as tar:
+        tar.extractall(dest.parent)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host", required=True)
+    parser.add_argument("--from", dest="source", required=True)
+    parser.add_argument("--config", default="/opt/wp-agent/config.yml")
+    args = parser.parse_args()
+
+    host = validate_host(args.host)
+    source = Path(args.source)
+    if not source.is_dir():
+        raise SystemExit(f"バックアップがありません: {source}")
+    cfg = load_yaml(Path(args.config))
+    site_root = Path(cfg["wp_root"]) / host
+    if not site_root.is_dir():
+        raise SystemExit(f"サイトがありません: {host}")
+
+    dump = source / "db.sql"
+    if not dump.exists():
+        raise SystemExit(f"DB dump がありません: {dump}")
+    restore_db(mariadb_root_password(cfg), f"wp_{db_ident(host)}"[:64], dump)
+
+    wp_content = site_root / "wp-content"
+    for name in ("uploads", "themes", "plugins"):
+        archive = source / f"{name}.tar.gz"
+        if archive.exists():
+            restore_tar(archive, wp_content / name)
+
+    compose = site_root / "compose.yml"
+    if compose.exists():
+        subprocess.run(["docker", "compose", "-f", str(compose), "up", "-d"], check=True)
+    print(f"restored {host}")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as exc:  # noqa: BLE001
+        try:
+            notify_failure("バックアップ復元に失敗しました", str(exc))
+        except SystemExit:
+            pass
+        raise

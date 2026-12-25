@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Let's Encrypt DNS-01 用。ConoHa DNS へ TXT を置く。"""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from company_infra.conoha_dns import (  # noqa: E402
+    challenge_name,
+    create_txt,
+    find_zone,
+    issue_token,
+    list_domains,
+    load_credentials,
+    wait_for_txt,
+)
+
+CREDENTIALS = Path(os.environ.get("CONOHA_API_FILE", "/opt/site-admin/secrets/conoha-api.yml"))
+
+
+def main() -> None:
+    domain = os.environ.get("CERTBOT_DOMAIN", "").strip()
+    value = os.environ.get("CERTBOT_VALIDATION", "").strip()
+    if not domain or not value:
+        raise SystemExit("CERTBOT_DOMAIN と CERTBOT_VALIDATION が必要です")
+    creds = load_credentials(CREDENTIALS)
+    token = issue_token(creds)
+    zone = find_zone(list_domains(creds, token), domain[2:] if domain.startswith("*.") else domain)
+    name = challenge_name(domain)
+    create_txt(creds, token, str(zone["uuid"]), name, value)
+    wait_for_txt(name, value)
+
+
+if __name__ == "__main__":
+    main()

@@ -25,3 +25,16 @@
     owner: root
     group: root
     mode: "0750"
+
+- name: ファイアウォール
+  ansible.builtin.apt:
+    name: ufw
+    state: present
+
+- name: ファイアウォールの基本許可
+  ansible.builtin.command: ufw allow OpenSSH
+  changed_when: false
+
+- name: ファイアウォールを有効化
+  ansible.builtin.command: ufw --force enable
+  changed_when: false

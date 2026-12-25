@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -59,6 +61,15 @@ def strip_company_htaccess(text: str) -> str:
     return stripped
 
 
+def htpasswd_file(cfg: dict, host: str, secrets_dir: Path, dry_run: bool) -> Path:
+    if dry_run:
+        return secrets_dir / "htpasswd"
+    root = Path(cfg.get("htpasswd_root", "/etc/apache2/company-auth"))
+    ensure_dir(root, 0o750)
+    run(["chgrp", "www-data", str(root)], check=False)
+    return root / f"{host}.htpasswd"
+
+
 def render_company_htaccess(cfg: dict, htpasswd: Path, with_wp: bool, wp_upstream: str, enable_basic_auth: bool) -> str:
     from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
@@ -77,7 +88,14 @@ def render_company_htaccess(cfg: dict, htpasswd: Path, with_wp: bool, wp_upstrea
     )
 
 
-def expected_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path) -> str:
+def site_flags(secrets_dir: Path) -> tuple[bool, bool, str]:
+    auth_on = (secrets_dir / "basic_auth").exists() and read_secret(secrets_dir / "basic_auth") == "on"
+    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
+    upstream = read_secret(secrets_dir / "wp_upstream") if (secrets_dir / "wp_upstream").exists() else ""
+    return auth_on, with_wp, upstream
+
+
+def expected_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path, host: str, dry_run: bool = False) -> str:
     public_html = repo_dir / "public_html"
     current = ""
     path = htaccess_path(public_html)
@@ -87,12 +105,10 @@ def expected_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path) -> str:
     shown = run(["git", "show", "HEAD:public_html/.htaccess"], cwd=repo_dir, check=False)
     if shown.returncode == 0:
         repo_text = shown.stdout
-    auth_on = (secrets_dir / "basic_auth").exists() and read_secret(secrets_dir / "basic_auth") == "on"
-    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
-    upstream = read_secret(secrets_dir / "wp_upstream") if (secrets_dir / "wp_upstream").exists() else ""
+    auth_on, with_wp, upstream = site_flags(secrets_dir)
     block = render_company_htaccess(
         cfg,
-        secrets_dir / "htpasswd",
+        htpasswd_file(cfg, host, secrets_dir, dry_run),
         with_wp,
         upstream,
         auth_on,
@@ -101,26 +117,10 @@ def expected_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path) -> str:
     return block + (("\n" + body) if body else "")
 
 
-def apply_company_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path) -> None:
+def apply_company_htaccess(cfg: dict, repo_dir: Path, secrets_dir: Path, host: str, dry_run: bool = False) -> None:
     public_html = repo_dir / "public_html"
     path = htaccess_path(public_html)
-    current = path.read_text(encoding="utf-8") if path.exists() else ""
-    repo_text = strip_company_htaccess(current)
-    shown = run(["git", "show", "HEAD:public_html/.htaccess"], cwd=repo_dir, check=False)
-    if shown.returncode == 0:
-        repo_text = shown.stdout
-    auth_on = (secrets_dir / "basic_auth").exists() and read_secret(secrets_dir / "basic_auth") == "on"
-    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
-    upstream = read_secret(secrets_dir / "wp_upstream") if (secrets_dir / "wp_upstream").exists() else ""
-    block = render_company_htaccess(
-        cfg,
-        secrets_dir / "htpasswd",
-        with_wp,
-        upstream,
-        auth_on,
-    )
-    body = repo_text.lstrip("\n")
-    path.write_text(block + (("\n" + body) if body else ""), encoding="utf-8")
+    path.write_text(expected_htaccess(cfg, repo_dir, secrets_dir, host, dry_run), encoding="utf-8")
     leftover = public_html / ".company-basic-auth"
     if leftover.exists():
         leftover.unlink()
@@ -140,6 +140,74 @@ def apache_enable(cfg: dict, host: str, dry_run: bool) -> None:
     enabled.symlink_to(available)
     run(["apache2ctl", "configtest"])
     run(["systemctl", "reload", "apache2"])
+
+
+def apache_disable(cfg: dict, host: str) -> None:
+    available = Path(cfg.get("apache_sites_available", "/etc/apache2/sites-available")) / f"{host}.conf"
+    enabled = Path(cfg.get("apache_sites_enabled", "/etc/apache2/sites-enabled")) / f"{host}.conf"
+    if enabled.exists() or enabled.is_symlink():
+        enabled.unlink()
+    if available.exists():
+        available.unlink()
+    run(["systemctl", "reload", "apache2"], check=False)
+
+
+def is_staging_host(cfg: dict, host: str) -> bool:
+    parent = str(cfg.get("staging_parent_host", "")).strip().lower()
+    return bool(parent) and (host == parent or host.endswith("." + parent))
+
+
+def cert_paths(cfg: dict, host: str) -> tuple[Path, Path, Path]:
+    name = str(cfg.get("staging_parent_host")) if is_staging_host(cfg, host) else host
+    live = Path("/etc/letsencrypt/live") / name
+    return live / "fullchain.pem", live / "privkey.pem", live / "chain.pem"
+
+
+def issue_certificate(cfg: dict, host: str) -> tuple[str, str, str]:
+    cert, key, chain = cert_paths(cfg, host)
+    if is_staging_host(cfg, host):
+        if not cert.exists() or not key.exists():
+            raise SystemExit("stg のワイルドカード証明書がありません。先に *.test 用の証明書を取得してください")
+        return str(cert), str(key), str(chain) if chain.exists() else ""
+
+    email = str(cfg.get("certbot_email", "")).strip()
+    if not email:
+        raise SystemExit("certbot_email がありません")
+    run(
+        [
+            "certbot",
+            "certonly",
+            "--webroot",
+            "-w",
+            str(cfg.get("acme_root", "/var/www/acme")),
+            "-d",
+            host,
+            "--email",
+            email,
+            "--agree-tos",
+            "--non-interactive",
+            "--keep-until-expiring",
+        ]
+    )
+    if not cert.exists() or not key.exists():
+        raise SystemExit("証明書の取得に失敗しました")
+    return str(cert), str(key), str(chain) if chain.exists() else ""
+
+
+def render_vhost(cfg: dict, host: str, public_html: Path, dest: Path, wp_info: dict, ssl: tuple[str, str, str] | None) -> None:
+    values = {
+        "host": host,
+        "document_root": str(public_html),
+        "acme_root": cfg.get("acme_root", "/var/www/acme"),
+        "with_wp": wp_info["with_wp"],
+        "wp_upstream": wp_info["upstream"],
+        "ssl_enabled": bool(ssl),
+        "ssl_cert": ssl[0] if ssl else "",
+        "ssl_key": ssl[1] if ssl else "",
+        "ssl_chain": ssl[2] if ssl else "",
+        "noindex": str(cfg.get("env_name", "")) == "stg" or is_staging_host(cfg, host),
+    }
+    render_template(Path(cfg["templates_root"]) / "apache" / "site.conf.j2", dest, values)
 
 
 def repo_needs_deploy_key(repo: str) -> bool:
@@ -207,10 +275,10 @@ def git_clone(repo: str, dest: Path, key_file: Path | None) -> None:
         raise SystemExit(result.stderr.strip() or "clone に失敗しました")
 
 
-def request_wp(cfg: dict, payload: dict) -> dict:
+def agent_request(cfg: dict, path: str, payload: dict, timeout: int = 300) -> dict:
     token = read_secret(Path(cfg["backend_agent_token_file"]))
     req = urllib.request.Request(
-        cfg["backend_agent_url"].rstrip("/") + "/v1/sites",
+        cfg["backend_agent_url"].rstrip("/") + path,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
@@ -219,11 +287,40 @@ def request_wp(cfg: dict, payload: dict) -> dict:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=120) as res:
+        with urllib.request.urlopen(req, timeout=timeout) as res:
             return json.loads(res.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         body = exc.read().decode("utf-8", errors="replace")
-        raise SystemExit(f"WP 作成に失敗しました: {exc.code} {body}") from exc
+        raise SystemExit(f"WP 処理に失敗しました: {exc.code} {body}") from exc
+
+
+def prepare_sftp_tree(cfg: dict, host: str, public_html: Path) -> None:
+    base = site_dir(cfg, host)
+    repo_dir = public_html.parent
+    for path in (base, repo_dir):
+        run(["chgrp", "site-sftp", str(path)], check=False)
+        run(["chmod", "g+rx", str(path)], check=False)
+    run(["chgrp", "-R", "site-sftp", str(public_html)], check=False)
+    run(["chmod", "-R", "g+rwX", str(public_html)], check=False)
+
+
+def rollback_create(cfg: dict, host: str, with_wp: bool) -> None:
+    apache_disable(cfg, host)
+    base = site_dir(cfg, host)
+    repo_dir = base / "repo"
+    if repo_dir.exists():
+        shutil.rmtree(repo_dir, ignore_errors=True)
+    generated = base / f"{host}.conf"
+    if generated.exists():
+        generated.unlink()
+    htpasswd = Path(cfg.get("htpasswd_root", "/etc/apache2/company-auth")) / f"{host}.htpasswd"
+    if htpasswd.exists():
+        htpasswd.unlink()
+    if with_wp:
+        try:
+            agent_request(cfg, "/v1/sites/delete", {"host": host})
+        except SystemExit:
+            pass
 
 
 def cmd_prepare(args: argparse.Namespace) -> None:
@@ -250,91 +347,115 @@ def cmd_create(args: argparse.Namespace) -> None:
     repo_dir = base / "repo"
     secrets_dir = base / "secrets"
     public_html = repo_dir / "public_html"
+    created_wp = False
 
     if repo_dir.exists():
         raise SystemExit(f"すでに存在します: {repo_dir}")
 
-    ensure_dir(base)
-    ensure_dir(secrets_dir, 0o700)
-    write_secret(secrets_dir / "repo", args.repo)
+    try:
+        ensure_dir(base)
+        ensure_dir(secrets_dir, 0o700)
+        write_secret(secrets_dir / "repo", args.repo)
 
-    key_file = None
-    if repo_needs_deploy_key(args.repo):
-        key_file = deploy_key_path(secrets_dir, args.deploy_key)
-        if not key_file.exists():
-            public_key = generate_deploy_key(host, key_file)
-            print_deploy_key_registration(host, args.repo, public_key)
-            raise SystemExit(2)
-        git_clone(args.repo, repo_dir, key_file)
-    else:
-        git_clone(args.repo, repo_dir, Path(args.deploy_key) if args.deploy_key else None)
-
-    if not public_html.is_dir():
-        raise SystemExit("public_html がありません。main に完成品を置いてください")
-
-    basic_user = args.basic_user or "preview"
-    basic_pass = args.basic_pass or random_token(16)
-    htpasswd = secrets_dir / "htpasswd"
-    if args.dry_run:
-        write_secret(secrets_dir / "basic_user", basic_user)
-        write_secret(secrets_dir / "basic_pass", basic_pass)
-    else:
-        run(["htpasswd", "-bBc", str(htpasswd), basic_user, basic_pass])
-        os.chmod(htpasswd, 0o640)
-    write_secret(secrets_dir / "basic_auth", "on")
-
-    wp_info = {"with_wp": False, "upstream": "", "login_path": ""}
-    if args.with_wp:
-        login_path = random_token(18)
-        write_secret(secrets_dir / "login_path", login_path)
-        if args.dry_run:
-            wp_info = {
-                "with_wp": True,
-                "upstream": "http://127.0.0.1:8100",
-                "login_path": login_path,
-            }
+        key_file = None
+        if repo_needs_deploy_key(args.repo):
+            key_file = deploy_key_path(secrets_dir, args.deploy_key)
+            if not key_file.exists():
+                public_key = generate_deploy_key(host, key_file)
+                print_deploy_key_registration(host, args.repo, public_key)
+                raise SystemExit(2)
+            git_clone(args.repo, repo_dir, key_file)
         else:
-            created = request_wp(
-                cfg,
-                {
-                    "host": host,
-                    "frontend_url": f"https://{host}",
+            git_clone(args.repo, repo_dir, Path(args.deploy_key) if args.deploy_key else None)
+
+        if not public_html.is_dir():
+            raise SystemExit("public_html がありません。main に完成品を置いてください")
+
+        basic_user = args.basic_user or "preview"
+        basic_pass = args.basic_pass or random_token(16)
+        htpasswd = htpasswd_file(cfg, host, secrets_dir, args.dry_run)
+        if args.dry_run:
+            write_secret(secrets_dir / "basic_user", basic_user)
+            write_secret(secrets_dir / "basic_pass", basic_pass)
+            write_secret(htpasswd, f"{basic_user}:dry-run")
+        else:
+            run(["htpasswd", "-bBc", str(htpasswd), basic_user, basic_pass])
+            run(["chgrp", "www-data", str(htpasswd)])
+            os.chmod(htpasswd, 0o640)
+        write_secret(secrets_dir / "basic_user", basic_user)
+        write_secret(secrets_dir / "basic_auth", "on")
+
+        wp_info = {"with_wp": False, "upstream": "", "login_path": "", "editor_user": "", "editor_pass": ""}
+        if args.with_wp:
+            login_path = random_token(18)
+            write_secret(secrets_dir / "login_path", login_path)
+            if args.dry_run:
+                wp_info = {
+                    "with_wp": True,
+                    "upstream": "http://127.0.0.1:8100",
                     "login_path": login_path,
-                },
-            )
-            wp_info = {
-                "with_wp": True,
-                "upstream": created["upstream"],
-                "login_path": login_path,
-            }
+                    "editor_user": "editor",
+                    "editor_pass": "dry-run",
+                }
+            else:
+                created = agent_request(
+                    cfg,
+                    "/v1/sites",
+                    {
+                        "host": host,
+                        "frontend_url": f"https://{host}",
+                        "login_path": login_path,
+                    },
+                )
+                created_wp = True
+                wp_info = {
+                    "with_wp": True,
+                    "upstream": created["upstream"],
+                    "login_path": login_path,
+                    "editor_user": created.get("editor_user", ""),
+                    "editor_pass": created.get("editor_pass", ""),
+                }
 
-    write_secret(secrets_dir / "with_wp", "on" if wp_info["with_wp"] else "off")
-    if wp_info["with_wp"]:
-        write_secret(secrets_dir / "wp_upstream", wp_info["upstream"])
-    apply_company_htaccess(cfg, repo_dir, secrets_dir)
+        write_secret(secrets_dir / "with_wp", "on" if wp_info["with_wp"] else "off")
+        if wp_info["with_wp"]:
+            write_secret(secrets_dir / "wp_upstream", wp_info["upstream"])
+        apply_company_htaccess(cfg, repo_dir, secrets_dir, host, args.dry_run)
+        if not args.dry_run:
+            prepare_sftp_tree(cfg, host, public_html)
 
-    render_template(
-        Path(cfg["templates_root"]) / "apache" / "site.conf.j2",
-        Path(cfg["apache_sites_available"]) / f"{host}.conf" if not args.dry_run else base / f"{host}.conf",
-        {
-            "host": host,
-            "document_root": str(public_html),
-            "acme_root": cfg.get("acme_root", "/var/www/acme"),
-            "with_wp": wp_info["with_wp"],
-            "wp_upstream": wp_info["upstream"],
-        },
-    )
-    apache_enable(cfg, host, args.dry_run)
+        conf_dest = (
+            Path(cfg["apache_sites_available"]) / f"{host}.conf" if not args.dry_run else base / f"{host}.conf"
+        )
+        render_vhost(cfg, host, public_html, conf_dest, wp_info, None)
+        apache_enable(cfg, host, args.dry_run)
 
-    log_event(
-        Path("/var/log/site-admin") if not args.dry_run else base,
-        {"action": "create", "host": host, "with_wp": bool(args.with_wp)},
-    )
-    print(f"created {host}")
-    print(f"basic_user={basic_user}")
-    print(f"basic_pass={basic_pass}")
-    if wp_info["with_wp"]:
-        print(f"wp_login=https://{host}/wp/{wp_info['login_path']}/")
+        if not args.dry_run:
+            ssl = issue_certificate(cfg, host)
+            render_vhost(cfg, host, public_html, conf_dest, wp_info, ssl)
+            apache_enable(cfg, host, False)
+
+        log_event(
+            Path("/var/log/site-admin") if not args.dry_run else base,
+            {"action": "create", "host": host, "with_wp": bool(args.with_wp)},
+        )
+        print(f"created {host}")
+        print(f"basic_user={basic_user}")
+        print(f"basic_pass={basic_pass}")
+        if wp_info["with_wp"]:
+            print(f"wp_login=https://{host}/wp/{wp_info['login_path']}/")
+            if wp_info["editor_user"]:
+                print(f"editor_user={wp_info['editor_user']}")
+                print(f"editor_pass={wp_info['editor_pass']}")
+    except SystemExit as exc:
+        if exc.code == 2:
+            raise
+        if not args.dry_run:
+            rollback_create(cfg, host, created_wp or bool(args.with_wp))
+        raise
+    except Exception:
+        if not args.dry_run:
+            rollback_create(cfg, host, created_wp or bool(args.with_wp))
+        raise
 
 
 def cmd_pull(args: argparse.Namespace) -> None:
@@ -346,7 +467,7 @@ def cmd_pull(args: argparse.Namespace) -> None:
 
     secrets_dir = site_dir(cfg, host) / "secrets"
     public_html = repo_dir / "public_html"
-    expected = expected_htaccess(cfg, repo_dir, secrets_dir) if public_html.is_dir() else ""
+    expected = expected_htaccess(cfg, repo_dir, secrets_dir, host) if public_html.is_dir() else ""
     current_htaccess = htaccess_path(public_html).read_text(encoding="utf-8") if htaccess_path(public_html).exists() else ""
 
     status = run(["git", "status", "--porcelain"], cwd=repo_dir)
@@ -377,9 +498,80 @@ def cmd_pull(args: argparse.Namespace) -> None:
     run(["git", "fetch", "origin", "main"], cwd=repo_dir, env=env)
     run(["git", "pull", "--ff-only", "origin", "main"], cwd=repo_dir, env=env)
     if public_html.is_dir():
-        apply_company_htaccess(cfg, repo_dir, secrets_dir)
+        apply_company_htaccess(cfg, repo_dir, secrets_dir, host)
+        prepare_sftp_tree(cfg, host, public_html)
     log_event(Path("/var/log/site-admin"), {"action": "pull", "host": host})
     print(f"pulled {host}")
+
+
+def cmd_publish(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    host = validate_host(args.host)
+    if is_staging_host(cfg, host) or str(cfg.get("env_name", "")) == "stg":
+        raise SystemExit("stg の Basic 認証は外しません")
+    secrets_dir = site_dir(cfg, host) / "secrets"
+    repo_dir = site_dir(cfg, host) / "repo"
+    if not repo_dir.is_dir():
+        raise SystemExit(f"サイトがありません: {host}")
+    write_secret(secrets_dir / "basic_auth", "off")
+    apply_company_htaccess(cfg, repo_dir, secrets_dir, host)
+    log_event(Path("/var/log/site-admin"), {"action": "publish", "host": host})
+    print(f"published {host}")
+
+
+def cmd_delete(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    host = validate_host(args.host)
+    base = site_dir(cfg, host)
+    if not base.exists():
+        raise SystemExit(f"サイトがありません: {host}")
+    secrets_dir = base / "secrets"
+    with_wp = (secrets_dir / "with_wp").exists() and read_secret(secrets_dir / "with_wp") == "on"
+    apache_disable(cfg, host)
+    htpasswd = Path(cfg.get("htpasswd_root", "/etc/apache2/company-auth")) / f"{host}.htpasswd"
+    if htpasswd.exists():
+        htpasswd.unlink()
+    if with_wp:
+        agent_request(cfg, "/v1/sites/delete", {"host": host})
+    shutil.rmtree(base, ignore_errors=True)
+    log_event(Path("/var/log/site-admin"), {"action": "delete", "host": host})
+    print(f"deleted {host}")
+
+
+def cmd_theme(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    host = validate_host(args.host)
+    content = Path(args.file).read_text(encoding="utf-8")
+    agent_request(
+        cfg,
+        "/v1/theme",
+        {"host": host, "file": Path(args.file).name, "content": content},
+    )
+    print(f"theme updated {host}")
+
+
+def cmd_plugin(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    host = validate_host(args.host)
+    path = Path(args.file)
+    agent_request(
+        cfg,
+        "/v1/plugin",
+        {
+            "host": host,
+            "file": path.name,
+            "content_b64": base64.b64encode(path.read_bytes()).decode("ascii"),
+        },
+        timeout=300,
+    )
+    print(f"plugin updated {host}")
+
+
+def cmd_image_replace(args: argparse.Namespace) -> None:
+    cfg = load_config()
+    agent_request(cfg, "/v1/images/replace", {}, timeout=1800)
+    log_event(Path("/var/log/site-admin"), {"action": "image-replace"})
+    print("images replaced")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -405,6 +597,27 @@ def build_parser() -> argparse.ArgumentParser:
     pull = sub.add_parser("pull", help="main を pull する")
     pull.add_argument("--host", required=True)
     pull.set_defaults(func=cmd_pull)
+
+    publish = sub.add_parser("publish", help="本番の Basic 認証を外す")
+    publish.add_argument("--host", required=True)
+    publish.set_defaults(func=cmd_publish)
+
+    theme = sub.add_parser("theme", help="functions.php を対象サイトへ上げる")
+    theme.add_argument("--host", required=True)
+    theme.add_argument("--file", required=True)
+    theme.set_defaults(func=cmd_theme)
+
+    plugin = sub.add_parser("plugin", help="プラグイン zip を対象サイトへ上げる")
+    plugin.add_argument("--host", required=True)
+    plugin.add_argument("--file", required=True)
+    plugin.set_defaults(func=cmd_plugin)
+
+    image_replace = sub.add_parser("image-replace", help="WP イメージを各サイトへ載せ替える")
+    image_replace.set_defaults(func=cmd_image_replace)
+
+    delete = sub.add_parser("delete", help="サイトを削除する")
+    delete.add_argument("--host", required=True)
+    delete.set_defaults(func=cmd_delete)
     return parser
 
 

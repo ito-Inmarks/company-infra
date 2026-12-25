@@ -111,7 +111,7 @@ flowchart TB
   vhost -->|"/wp/"| wp
 ```
 
-`/srv/sites/hoge-site.com/` 全体は公開しません。`.git`、ソース、鍵、htpasswd は DocumentRoot の外です。
+`/srv/sites/hoge-site.com/` 全体は公開しません。`.git`、ソース、鍵は DocumentRoot の外です。Basic 認証のパスワードファイルは `/etc/apache2/company-auth/` です。
 
 ## 5. サイト作成
 
@@ -149,10 +149,10 @@ Deploy key はホストごとです。公開鍵を GitHub へ登録するまで 
       assets/
       .htaccess
   secrets/
-    htpasswd
     deploy_key
     deploy_key.pub
     login_path
+/etc/apache2/company-auth/{host}.htpasswd
 /etc/apache2/sites-available/{host}.conf
 ```
 

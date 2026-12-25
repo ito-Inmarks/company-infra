@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
 import sys
+import time
+import urllib.error
+import urllib.request
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -51,13 +56,7 @@ def mariadb_root_password(cfg: dict) -> str:
     raise RuntimeError("MariaDB root パスワードがありません")
 
 
-def create_database(cfg: dict, name: str, user: str, password: str) -> None:
-    sql = (
-        f"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-        f"CREATE USER IF NOT EXISTS '{user}'@'%' IDENTIFIED BY '{password}';"
-        f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{user}'@'%';"
-        "FLUSH PRIVILEGES;"
-    )
+def mariadb_exec(cfg: dict, sql: str) -> None:
     run(
         [
             "docker",
@@ -72,20 +71,211 @@ def create_database(cfg: dict, name: str, user: str, password: str) -> None:
     )
 
 
+def create_database(cfg: dict, name: str, user: str, password: str) -> None:
+    mariadb_exec(
+        cfg,
+        (
+            f"CREATE DATABASE IF NOT EXISTS `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
+            f"CREATE USER IF NOT EXISTS '{user}'@'%' IDENTIFIED BY '{password}';"
+            f"GRANT ALL PRIVILEGES ON `{name}`.* TO '{user}'@'%';"
+            "FLUSH PRIVILEGES;"
+        ),
+    )
+
+
+def drop_database(cfg: dict, name: str, user: str) -> None:
+    mariadb_exec(
+        cfg,
+        (
+            f"DROP DATABASE IF EXISTS `{name}`;"
+            f"DROP USER IF EXISTS '{user}'@'%';"
+            "FLUSH PRIVILEGES;"
+        ),
+    )
+
+
+def smtp_settings(cfg: dict) -> dict:
+    smtp_file = Path(cfg.get("smtp_file", "/opt/wp-agent/smtp.yml"))
+    data = load_yaml(smtp_file) if smtp_file.exists() else {}
+    return {
+        "smtp_host": data.get("smtp_host", os.environ.get("SMTP_HOST", "")),
+        "smtp_port": str(data.get("smtp_port", os.environ.get("SMTP_PORT", "587"))),
+        "smtp_user": data.get("smtp_user", os.environ.get("SMTP_USER", "")),
+        "smtp_password": data.get("smtp_password", os.environ.get("SMTP_PASSWORD", "")),
+        "smtp_secure": data.get("smtp_secure", os.environ.get("SMTP_SECURE", "tls")),
+        "smtp_from": data.get("smtp_from", os.environ.get("SMTP_FROM", "")),
+    }
+
+
+def wait_for_wp(bind_ip: str, port: int, host: str) -> None:
+    url = f"http://{bind_ip}:{port}/"
+    last_error = "WP が起動しません"
+    for _ in range(40):
+        try:
+            req = urllib.request.Request(url, headers={"Host": host})
+            with urllib.request.urlopen(req, timeout=5) as res:
+                if res.status < 500:
+                    return
+        except urllib.error.HTTPError as exc:
+            if exc.code < 500:
+                return
+            last_error = str(exc)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_error = str(exc)
+        time.sleep(2)
+    raise RuntimeError(last_error)
+
+
+def wp_cli_image(cfg: dict) -> str:
+    if cfg.get("wp_cli_image"):
+        return str(cfg["wp_cli_image"])
+    image = str(cfg.get("wp_image", ""))
+    for version in ("8.6", "8.5", "8.4", "8.3", "8.2"):
+        if f"php{version}" in image:
+            return f"wordpress:cli-php{version}"
+    return "wordpress:cli-php8.3"
+
+
+def wp_cli(cfg: dict, host: str, args: list[str]) -> None:
+    ident = db_ident(host)
+    site_root = Path(cfg["wp_root"]) / host
+    container = f"wp-{host_slug(host)}"
+    run(
+        [
+            "docker",
+            "run",
+            "--rm",
+            "--volumes-from",
+            container,
+            "--network",
+            "company-wp",
+            "-e",
+            f"WORDPRESS_DB_HOST={cfg['db_host']}",
+            "-e",
+            "WORDPRESS_DB_NAME=" + f"wp_{ident}"[:64],
+            "-e",
+            "WORDPRESS_DB_USER=" + f"u_{ident}"[:32],
+            "-e",
+            f"WORDPRESS_DB_PASSWORD={read_secret(site_root / 'db_password')}",
+            wp_cli_image(cfg),
+            "wp",
+            *args,
+        ]
+    )
+
+
+def install_wordpress(cfg: dict, host: str, frontend_url: str, admin_pass: str, editor_user: str, editor_pass: str) -> None:
+    wp_cli(
+        cfg,
+        host,
+        [
+            "core",
+            "install",
+            f"--url={frontend_url}/wp",
+            f"--title={host}",
+            "--admin_user=company-admin",
+            f"--admin_password={admin_pass}",
+            "--admin_email=noreply@localhost",
+            "--skip-email",
+        ],
+    )
+    wp_cli(cfg, host, ["theme", "activate", "company-headless"])
+    wp_cli(cfg, host, ["option", "update", "timezone_string", "Asia/Tokyo"])
+    wp_cli(cfg, host, ["option", "update", "blog_public", "0"])
+    wp_cli(
+        cfg,
+        host,
+        [
+            "user",
+            "create",
+            editor_user,
+            f"{editor_user}@{host}",
+            f"--user_pass={editor_pass}",
+            "--role=editor",
+        ],
+    )
+
+
+def delete_site(cfg: dict, host: str) -> None:
+    host = validate_host(host)
+    site_root = Path(cfg["wp_root"]) / host
+    if not site_root.exists():
+        return
+    compose = site_root / "compose.yml"
+    if compose.exists():
+        run(["docker", "compose", "-f", str(compose), "down", "-v"], check=False)
+    ident = db_ident(host)
+    drop_database(cfg, f"wp_{ident}"[:64], f"u_{ident}"[:32])
+    shutil.rmtree(site_root, ignore_errors=True)
+
+
+def purge_cache(cfg: dict, host: str) -> None:
+    url = str(cfg.get("cache_purge_url", "")).strip()
+    token_file = Path(cfg["cache_purge_token_file"]) if cfg.get("cache_purge_token_file") else None
+    if not url or not token_file or not token_file.exists():
+        return
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({"host": host}).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "X-Cache-Purge-Token": read_secret(token_file),
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as res:
+        res.read()
+
+
+def write_theme_file(cfg: dict, host: str, relative: str, content: str) -> None:
+    host = validate_host(host)
+    if relative not in {"functions.php", "style.css"}:
+        raise ValueError("上げられるのは functions.php と style.css だけです")
+    dest = Path(cfg["wp_root"]) / host / "wp-content" / "themes" / "company-headless" / relative
+    if not dest.parent.is_dir():
+        raise ValueError(f"サイトがありません: {host}")
+    dest.write_text(content, encoding="utf-8")
+    purge_cache(cfg, host)
+
+
+def install_plugin_zip(cfg: dict, host: str, filename: str, content_b64: str) -> str:
+    host = validate_host(host)
+    if not filename.endswith(".zip"):
+        raise ValueError("プラグインは zip で上げます")
+    plugins = Path(cfg["wp_root"]) / host / "wp-content" / "plugins"
+    if not plugins.is_dir():
+        raise ValueError(f"サイトがありません: {host}")
+    raw = base64.b64decode(content_b64)
+    tmp = Path(cfg["wp_root"]) / host / "plugin-upload.zip"
+    tmp.write_bytes(raw)
+    try:
+        with zipfile.ZipFile(tmp) as zf:
+            names = [name for name in zf.namelist() if name and not name.endswith("/")]
+            if not names:
+                raise ValueError("空の zip です")
+            top = names[0].split("/", 1)[0]
+            if not top or top in {".", ".."} or not any("/" in name for name in names):
+                raise ValueError("zip の先頭はプラグインディレクトリにしてください")
+            for name in zf.namelist():
+                target = (plugins / name).resolve()
+                if not str(target).startswith(str(plugins.resolve())):
+                    raise ValueError("zip の中身が不正です")
+            dest = plugins / top
+            if dest.exists():
+                shutil.rmtree(dest)
+            zf.extractall(plugins)
+    finally:
+        tmp.unlink(missing_ok=True)
+    wp_cli(cfg, host, ["plugin", "activate", top])
+    purge_cache(cfg, host)
+    return top
+
+
 def create_site(cfg: dict, payload: dict) -> dict:
     host = validate_host(payload["host"])
     site_root = Path(cfg["wp_root"]) / host
     if site_root.exists():
         raise ValueError(f"already exists: {host}")
-
-    ensure_dir(site_root)
-    wp_content = site_root / "wp-content"
-    for name in ("themes", "plugins", "uploads"):
-        ensure_dir(wp_content / name)
-    theme_src = Path(cfg["templates_root"]) / "theme" / "company-headless"
-    theme_dest = wp_content / "themes" / "company-headless"
-    if theme_src.is_dir():
-        shutil.copytree(theme_src, theme_dest, dirs_exist_ok=True)
 
     ident = db_ident(host)
     db_name = f"wp_{ident}"[:64]
@@ -94,48 +284,68 @@ def create_site(cfg: dict, payload: dict) -> dict:
     login_path = payload.get("login_path") or random_token(18)
     port = next_port(cfg)
     frontend_url = payload.get("frontend_url") or f"https://{host}"
+    admin_pass = random_token(24)
+    editor_user = "editor"
+    editor_pass = random_token(20)
+    smtp = smtp_settings(cfg)
 
-    create_database(cfg, db_name, db_user, db_password)
-    write_secret(site_root / "db_password", db_password)
-    write_secret(site_root / "login_path", login_path)
-    (site_root / "port").write_text(str(port) + "\n", encoding="utf-8")
+    try:
+        ensure_dir(site_root)
+        wp_content = site_root / "wp-content"
+        for name in ("themes", "plugins", "uploads"):
+            ensure_dir(wp_content / name)
+        theme_src = Path(cfg["templates_root"]) / "theme" / "company-headless"
+        theme_dest = wp_content / "themes" / "company-headless"
+        if theme_src.is_dir():
+            shutil.copytree(theme_src, theme_dest, dirs_exist_ok=True)
 
-    render_template(
-        Path(cfg["templates_root"]) / "compose.yml.j2",
-        site_root / "compose.yml",
-        {
-            "wp_image": cfg["wp_image"],
-            "host_slug": host_slug(host),
-            "wp_mem_limit": cfg["wp_mem_limit"],
-            "db_host": cfg["db_host"],
-            "db_name": db_name,
-            "db_user": db_user,
-            "db_password": db_password,
-            "frontend_url": frontend_url,
-            "login_path": login_path,
-            "smtp_host": os.environ.get("SMTP_HOST", ""),
-            "smtp_port": os.environ.get("SMTP_PORT", "587"),
-            "smtp_user": os.environ.get("SMTP_USER", ""),
-            "smtp_password": os.environ.get("SMTP_PASSWORD", ""),
-            "smtp_secure": os.environ.get("SMTP_SECURE", "tls"),
-            "smtp_from": os.environ.get("SMTP_FROM", ""),
-            "cache_purge_url": cfg.get("cache_purge_url", ""),
-            "cache_purge_token": read_secret(Path(cfg["cache_purge_token_file"]))
-            if cfg.get("cache_purge_token_file") and Path(cfg["cache_purge_token_file"]).exists()
-            else "",
-            "frontend_host": host,
-            "wp_content_dir": str(wp_content),
-            "mu_plugin_dir": cfg["mu_plugin_dir"],
-            "bind_ip": cfg["bind_ip"],
-            "wp_port": port,
-        },
-    )
-    run(["docker", "compose", "-f", str(site_root / "compose.yml"), "up", "-d"])
+        create_database(cfg, db_name, db_user, db_password)
+        write_secret(site_root / "db_password", db_password)
+        write_secret(site_root / "login_path", login_path)
+        write_secret(site_root / "admin_password", admin_pass)
+        write_secret(site_root / "editor_user", editor_user)
+        write_secret(site_root / "editor_password", editor_pass)
+        (site_root / "port").write_text(str(port) + "\n", encoding="utf-8")
+
+        render_template(
+            Path(cfg["templates_root"]) / "compose.yml.j2",
+            site_root / "compose.yml",
+            {
+                "wp_image": cfg["wp_image"],
+                "host_slug": host_slug(host),
+                "wp_mem_limit": cfg["wp_mem_limit"],
+                "db_host": cfg["db_host"],
+                "db_name": db_name,
+                "db_user": db_user,
+                "db_password": db_password,
+                "frontend_url": frontend_url,
+                "login_path": login_path,
+                "cache_purge_url": cfg.get("cache_purge_url", ""),
+                "cache_purge_token": read_secret(Path(cfg["cache_purge_token_file"]))
+                if cfg.get("cache_purge_token_file") and Path(cfg["cache_purge_token_file"]).exists()
+                else "",
+                "frontend_host": host,
+                "wp_content_dir": str(wp_content),
+                "mu_plugin_dir": cfg["mu_plugin_dir"],
+                "bind_ip": cfg["bind_ip"],
+                "wp_port": port,
+                **smtp,
+            },
+        )
+        run(["docker", "compose", "-f", str(site_root / "compose.yml"), "up", "-d"])
+        wait_for_wp(str(cfg["bind_ip"]), port, host)
+        install_wordpress(cfg, host, frontend_url, admin_pass, editor_user, editor_pass)
+    except Exception:
+        delete_site(cfg, host)
+        raise
+
     return {
         "host": host,
         "upstream": f"http://{cfg['bind_ip']}:{port}",
         "login_path": login_path,
         "port": port,
+        "editor_user": editor_user,
+        "editor_pass": editor_pass,
     }
 
 
@@ -158,23 +368,47 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path != "/v1/sites":
-            self._json(404, {"error": "not found"})
-            return
         if not self._auth():
             self._json(403, {"error": "forbidden"})
             return
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
         try:
-            created = create_site(load_config(), payload)
+            if self.path == "/v1/sites":
+                created = create_site(load_config(), payload)
+                self._json(201, created)
+                return
+            if self.path == "/v1/sites/delete":
+                delete_site(load_config(), payload["host"])
+                self._json(200, {"deleted": True})
+                return
+            if self.path == "/v1/theme":
+                write_theme_file(
+                    load_config(),
+                    payload["host"],
+                    payload.get("file", "functions.php"),
+                    payload.get("content", ""),
+                )
+                self._json(200, {"updated": True})
+                return
+            if self.path == "/v1/plugin":
+                slug = install_plugin_zip(
+                    load_config(),
+                    payload["host"],
+                    payload.get("file", "plugin.zip"),
+                    payload.get("content_b64", ""),
+                )
+                self._json(200, {"updated": True, "plugin": slug})
+                return
+            if self.path == "/v1/images/replace":
+                run([sys.executable, str(ROOT / "wp-image-replace")])
+                self._json(200, {"replaced": True})
+                return
+            self._json(404, {"error": "not found"})
         except ValueError as exc:
             self._json(409, {"error": str(exc)})
-            return
         except Exception as exc:  # noqa: BLE001
             self._json(500, {"error": str(exc)})
-            return
-        self._json(201, created)
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))

@@ -1,10 +1,7 @@
 {# 公開するのは public_html だけ。/wp/ は .htaccess 側でバックエンドへ中継する。 #}
 {# Basic 認証も .htaccess に置く。緊急時は SFTP でコメントアウトでき、再読み込みは不要。 #}
 {# 公開 REST はキャッシュし、WP 更新時に捨てる。 #}
-<VirtualHost *:80>
-    ServerName {{ host }}
-    DocumentRoot {{ document_root }}
-
+{% macro site_body() %}
     Alias /.well-known/acme-challenge/ {{ acme_root }}/
 
     <Directory {{ document_root }}>
@@ -16,6 +13,10 @@
     <Directory {{ acme_root }}>
         Require all granted
     </Directory>
+
+{% if noindex %}
+    Header always set X-Robots-Tag "noindex, nofollow"
+{% endif %}
 
 {% if with_wp %}
     ProxyPreserveHost On
@@ -29,7 +30,31 @@
         CacheDisable On
     </Location>
 {% endif %}
+{% endmacro %}
 
+<VirtualHost *:80>
+    ServerName {{ host }}
+    DocumentRoot {{ document_root }}
+{{ site_body() }}
+{% if ssl_enabled %}
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/\.well-known/acme-challenge/
+    RewriteRule ^ https://%{SERVER_NAME}%{REQUEST_URI} [END,NE,R=permanent]
+{% endif %}
     ErrorLog ${APACHE_LOG_DIR}/{{ host }}-error.log
     CustomLog ${APACHE_LOG_DIR}/{{ host }}-access.log combined
 </VirtualHost>
+
+{% if ssl_enabled %}
+<VirtualHost *:443>
+    ServerName {{ host }}
+    DocumentRoot {{ document_root }}
+
+    SSLEngine on
+    SSLCertificateFile {{ ssl_cert }}
+    SSLCertificateKeyFile {{ ssl_key }}
+{{ site_body() }}
+    ErrorLog ${APACHE_LOG_DIR}/{{ host }}-error.log
+    CustomLog ${APACHE_LOG_DIR}/{{ host }}-access.log combined
+</VirtualHost>
+{% endif %}

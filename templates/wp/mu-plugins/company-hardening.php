@@ -82,6 +82,10 @@ add_filter('site_url', function ($url, $path) {
 
 add_action('admin_init', function () {
     if (!is_user_logged_in() && company_login_path() !== '') {
+        $script = basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''));
+        if (in_array($script, ['install.php', 'upgrade.php'], true)) {
+            return;
+        }
         status_header(404);
         exit;
     }

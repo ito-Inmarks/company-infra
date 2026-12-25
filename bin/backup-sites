@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""サイト単位で DB と uploads を固め、指定ディレクトリへ置く。オブジェクトストレージへの送信は呼び出し側で行う。"""
+"""サイト単位で DB、uploads、themes、plugins を固め、古い世代を消す。"""
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import shutil
 import sys
 import tarfile
 from pathlib import Path
@@ -11,19 +12,43 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from company_infra.common import load_yaml, run
+from company_infra.common import db_ident, load_yaml, run
 from company_infra.notify import notify_failure
+
+
+def prune_old(env_root: Path, keep_days: int) -> None:
+    if not env_root.exists():
+        return
+    cutoff = dt.date.today() - dt.timedelta(days=keep_days)
+    for child in env_root.iterdir():
+        if not child.is_dir():
+            continue
+        try:
+            stamp = dt.date.fromisoformat(child.name)
+        except ValueError:
+            continue
+        if stamp < cutoff:
+            shutil.rmtree(child)
+
+
+def upload_remote(cfg: dict, out_root: Path) -> None:
+    remote = str(cfg.get("backup_remote", "")).strip()
+    if not remote:
+        return
+    run(["rclone", "copy", str(out_root), remote])
 
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--out", required=True)
+    parser.add_argument("--out", default="/var/backups/sites")
     parser.add_argument("--config", default="/opt/wp-agent/config.yml")
     args = parser.parse_args()
 
     cfg = load_yaml(Path(args.config))
     stamp = dt.datetime.now().strftime("%Y-%m-%d")
-    out_root = Path(args.out) / cfg.get("env_name", "unknown") / stamp
+    env_name = cfg.get("env_name", "unknown")
+    env_root = Path(args.out) / env_name
+    out_root = env_root / stamp
     out_root.mkdir(parents=True, exist_ok=True)
 
     mariadb_env = Path(cfg["mariadb_env"]).read_text(encoding="utf-8")
@@ -33,37 +58,33 @@ def main() -> None:
             root_password = line.split("=", 1)[1].strip()
 
     wp_root = Path(cfg["wp_root"])
-    if not wp_root.exists():
-        return
+    if wp_root.exists():
+        for site in sorted(p for p in wp_root.iterdir() if p.is_dir()):
+            dest = out_root / site.name
+            dest.mkdir(parents=True, exist_ok=True)
+            db_name = f"wp_{db_ident(site.name)}"[:64]
+            dump = dest / "db.sql"
+            with dump.open("w", encoding="utf-8") as fh:
+                proc = run(
+                    [
+                        "docker",
+                        "exec",
+                        "company-mariadb",
+                        "mariadb-dump",
+                        "-uroot",
+                        f"-p{root_password}",
+                        db_name[:64],
+                    ]
+                )
+                fh.write(proc.stdout)
+            for name in ("uploads", "themes", "plugins"):
+                source = site / "wp-content" / name
+                if source.exists():
+                    with tarfile.open(dest / f"{name}.tar.gz", "w:gz") as tar:
+                        tar.add(source, arcname=name)
 
-    for site in sorted(p for p in wp_root.iterdir() if p.is_dir()):
-        dest = out_root / site.name
-        dest.mkdir(parents=True, exist_ok=True)
-        from company_infra.common import db_ident
-
-        db_name = f"wp_{db_ident(site.name)}"[:64]
-        dump = dest / "db.sql"
-        with dump.open("w", encoding="utf-8") as fh:
-            proc = run(
-                [
-                    "docker",
-                    "exec",
-                    "company-mariadb",
-                    "mariadb-dump",
-                    "-uroot",
-                    f"-p{root_password}",
-                    db_name[:64],
-                ]
-            )
-            fh.write(proc.stdout)
-        uploads = site / "wp-content" / "uploads"
-        if uploads.exists():
-            with tarfile.open(dest / "uploads.tar.gz", "w:gz") as tar:
-                tar.add(uploads, arcname="uploads")
-        themes = site / "wp-content" / "themes"
-        if themes.exists():
-            with tarfile.open(dest / "themes.tar.gz", "w:gz") as tar:
-                tar.add(themes, arcname="themes")
+    prune_old(env_root, int(cfg.get("backup_keep_days", 7)))
+    upload_remote(cfg, out_root)
 
 
 if __name__ == "__main__":

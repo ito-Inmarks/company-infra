@@ -17,7 +17,7 @@ function company_cache_purge()
         return;
     }
 
-    wp_remote_post(
+    $response = wp_remote_post(
         $url,
         [
             'timeout' => 5,
@@ -28,6 +28,9 @@ function company_cache_purge()
             'body' => wp_json_encode(['host' => is_string($host) ? $host : '']),
         ]
     );
+    if (is_wp_error($response) || (int) wp_remote_retrieve_response_code($response) >= 300) {
+        error_log('company cache purge failed for ' . (is_string($host) ? $host : ''));
+    }
 }
 
 add_action('save_post', 'company_cache_purge');

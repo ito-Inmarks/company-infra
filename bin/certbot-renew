@@ -14,7 +14,13 @@ from company_infra.notify import notify_failure  # noqa: E402
 
 def main() -> None:
     result = subprocess.run(
-        ["certbot", "renew", "--quiet"],
+        [
+            "certbot",
+            "renew",
+            "--quiet",
+            "--deploy-hook",
+            "systemctl reload apache2",
+        ],
         text=True,
         capture_output=True,
     )

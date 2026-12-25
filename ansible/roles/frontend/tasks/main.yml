@@ -5,6 +5,8 @@
       - apache2-utils
       - certbot
       - python3-certbot-apache
+      - openssh-server
+      - dnsutils
     state: present
     update_cache: true
 
@@ -22,6 +24,13 @@
   changed_when: true
   notify: apache reload
 
+- name: 既定の VirtualHost を外す
+  ansible.builtin.command: a2dissite 000-default
+  register: default_site
+  failed_when: default_site.rc not in [0, 1]
+  changed_when: default_site.rc == 0
+  notify: apache reload
+
 - name: フロント用ディレクトリ
   ansible.builtin.file:
     path: "{{ item }}"
@@ -34,6 +43,60 @@
     - "{{ frontend_sites_root }}"
     - /var/www/acme
     - /var/cache/company-rest
+
+- name: Basic 認証ファイル置き場
+  ansible.builtin.file:
+    path: /etc/apache2/company-auth
+    state: directory
+    owner: root
+    group: www-data
+    mode: "0750"
+
+- name: 緊急 SFTP グループ
+  ansible.builtin.group:
+    name: site-sftp
+    state: present
+
+- name: 緊急 SFTP ユーザ
+  ansible.builtin.user:
+    name: site-sftp
+    group: site-sftp
+    groups: site-sftp
+    home: /
+    shell: /usr/sbin/nologin
+    create_home: false
+    system: true
+
+- name: 緊急 SFTP の鍵置き場
+  ansible.builtin.file:
+    path: /etc/ssh/sftp-authorized_keys
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: 緊急 SFTP の authorized_keys
+  ansible.builtin.copy:
+    dest: /etc/ssh/sftp-authorized_keys/site-sftp
+    content: ""
+    force: false
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: 緊急 SFTP の SSH 設定
+  ansible.builtin.copy:
+    dest: /etc/ssh/sshd_config.d/site-sftp.conf
+    mode: "0644"
+    content: |
+      Match User site-sftp
+          ChrootDirectory {{ frontend_sites_root }}
+          ForceCommand internal-sftp -d /
+          PasswordAuthentication no
+          AllowTcpForwarding no
+          X11Forwarding no
+          AuthorizedKeysFile /etc/ssh/sftp-authorized_keys/%u
+  notify: ssh reload
 
 - name: site-admin 本体を配置
   ansible.builtin.copy:
@@ -60,6 +123,9 @@
   loop:
     - notify-chatwork
     - certbot-renew
+    - certbot-issue-stg
+    - certbot-dns-auth
+    - certbot-dns-cleanup
 
 - name: 通知設定
   ansible.builtin.copy:
@@ -73,6 +139,13 @@
     path: "{{ site_admin_root }}/secrets"
     state: directory
     mode: "0700"
+
+- name: ConoHa API 設定の雛形
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/secrets/conoha-api.yml.example"
+    dest: "{{ site_admin_root }}/secrets/conoha-api.yml"
+    force: false
+    mode: "0600"
 
 - name: REST キャッシュ設定
   ansible.builtin.copy:
@@ -155,6 +228,9 @@
       acme_root: /var/www/acme
       apache_sites_available: /etc/apache2/sites-available
       apache_sites_enabled: /etc/apache2/sites-enabled
+      htpasswd_root: /etc/apache2/company-auth
+      staging_parent_host: {{ staging_parent_host }}
+      certbot_email: {{ certbot_email }}
 
 - name: root の SSH ディレクトリ
   ansible.builtin.file:
@@ -172,6 +248,17 @@
     fi
   args:
     executable: /bin/bash
+
+- name: 公開 HTTP と HTTPS
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - ufw allow 80/tcp
+    - ufw allow 443/tcp
+  changed_when: false
+
+- name: キャッシュ削除口はバックエンドだけ
+  ansible.builtin.command: "ufw allow from {{ hostvars[groups['backend'][0]].private_ip }} to any port 9081 proto tcp"
+  changed_when: false
 
 - name: Apache 起動
   ansible.builtin.service:

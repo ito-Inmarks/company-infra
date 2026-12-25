@@ -4,6 +4,7 @@
       - docker.io
       - docker-compose-v2
       - mariadb-client
+      - rclone
     state: present
     update_cache: true
 
@@ -24,6 +25,7 @@
     - "{{ backend_db_root }}"
     - /opt/wp-agent/mu-plugins
     - /opt/wp-agent/secrets
+    - /var/backups/sites
 
 - name: company-wp ネットワーク
   ansible.builtin.command: docker network create company-wp
@@ -59,6 +61,23 @@
   ansible.builtin.command: docker compose --env-file /opt/wp-agent/mariadb.env -f /opt/wp-agent/mariadb-compose.yml up -d
   args:
     chdir: /opt/wp-agent
+
+- name: MariaDB の起動待ち
+  ansible.builtin.shell: |
+    set -euo pipefail
+    set -a
+    . /opt/wp-agent/mariadb.env
+    set +a
+    for _ in $(seq 1 40); do
+      if docker exec company-mariadb mariadb-admin ping -uroot -p"${MARIADB_ROOT_PASSWORD}" --silent; then
+        exit 0
+      fi
+      sleep 2
+    done
+    exit 1
+  args:
+    executable: /bin/bash
+  changed_when: false
 
 - name: wp-agent を配置
   ansible.builtin.copy:
@@ -108,6 +127,10 @@
       mariadb_env: /opt/wp-agent/mariadb.env
       cache_purge_url: http://{{ frontend_private_ip }}:9081/purge
       cache_purge_token_file: /opt/wp-agent/secrets/cache-purge.token
+      smtp_file: /opt/wp-agent/smtp.yml
+      backup_keep_days: {{ backup_keep_days }}
+      backup_remote: "{{ backup_remote }}"
+      wp_cli_image: {{ wp_cli_image }}
 
 - name: wp-agent systemd
   ansible.builtin.copy:
@@ -132,3 +155,59 @@
     state: started
     enabled: true
     daemon_reload: true
+
+- name: 予約投稿用 cron
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../../templates/cron/wp-cron.j2"
+    dest: /etc/cron.d/wp-cron
+    mode: "0644"
+
+- name: SMTP 設定の雛形
+  ansible.builtin.copy:
+    dest: /opt/wp-agent/smtp.yml
+    force: false
+    mode: "0640"
+    content: |
+      smtp_host: ""
+      smtp_port: 587
+      smtp_user: ""
+      smtp_password: ""
+      smtp_secure: tls
+      smtp_from: ""
+
+- name: WP イメージ
+  ansible.builtin.command: "docker pull {{ wp_image }}"
+  register: wp_image_pull
+  changed_when: "'Downloaded newer image' in wp_image_pull.stdout or 'Pull complete' in wp_image_pull.stdout"
+
+- name: WP-CLI イメージ
+  ansible.builtin.command: "docker pull {{ wp_cli_image }}"
+  register: wp_cli_pull
+  changed_when: "'Downloaded newer image' in wp_cli_pull.stdout or 'Pull complete' in wp_cli_pull.stdout"
+
+- name: バックアップと載せ替えコマンド
+  ansible.builtin.file:
+    src: "/opt/wp-agent/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+  loop:
+    - backup-sites
+    - backup-restore
+    - wp-image-replace
+
+- name: バックアップ cron
+  ansible.builtin.copy:
+    dest: /etc/cron.d/backup-sites
+    mode: "0644"
+    content: |
+      SHELL=/bin/bash
+      PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      30 2 * * * root /usr/local/bin/backup-sites --out /var/backups/sites >/var/log/site-admin/backup-sites.log 2>&1
+
+- name: WP 作成口はフロントだけ
+  ansible.builtin.command: "ufw allow from {{ frontend_private_ip }} to any port 9080 proto tcp"
+  changed_when: false
+
+- name: WP 待受はフロントだけ
+  ansible.builtin.command: "ufw allow from {{ frontend_private_ip }} to any port 8100:8999 proto tcp"
+  changed_when: false

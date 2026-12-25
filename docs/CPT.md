@@ -14,6 +14,7 @@ CPT はプラグインではなく、そのサイトのテーマ `functions.php`
 
 - ファイルを上げるだけで、そのサイトの CPT 設定になる
 - テキストなので、人も AI も読んで編集できる
+- Git で差分、履歴、レビューができる
 - プラグイン画面や独自管理画面に設定が隠れない
 
 サイトごとに CPT が違ってよいです。共通なのは「`functions.php` に書く」ことです。
@@ -28,9 +29,14 @@ CPT はプラグインではなく、そのサイトのテーマ `functions.php`
 | CPT の入稿、予約投稿           | クライアント。WP の編集者画面                                               |
 | 表示                           | 公開フロントが REST を読む。応答はフロントでキャッシュし、WP 更新時に捨てる |
 
-WP 管理画面のテーマ編集は使いません。`DISALLOW_FILE_EDIT` があるためです。編集した `functions.php` を上げます。
+WP 管理画面のテーマ編集とプラグイン追加は使いません。WP 画面から PHP を置けると、入稿用アカウントが乗っ取られたときにサーバ上へ任意のコードを足されやすいからです。`DISALLOW_FILE_EDIT` と `DISALLOW_FILE_MODS` で、その入口を閉じます。編集した `functions.php` と、必要なプラグイン zip は、社内の共通管理画面から上げます。クライアントに渡すのは入稿だけです。
 
-管理画面ができるまでの上げ先は、バックエンドのそのサイトのテーマディレクトリです。日常操作をコマンド前提にはしません。
+管理画面ができるまでは、同じ処理を次で行います。日常操作をコマンド前提にはしません。
+
+```bash
+site-admin theme --host hoge-site.test.hoge.com --file functions.php
+site-admin plugin --host hoge-site.test.hoge.com --file plugin.zip
+```
 
 ## 移管
 
@@ -42,4 +48,4 @@ CPT を `functions.php` に書くのは、移管でも有利です。プラグ�
 
 ## 予約投稿との関係
 
-WP の予約投稿と、サーバ cron の `wp-cron.php` を使います。詳細は [OPERATIONS.md](OPERATIONS.md) を見てください。
+WP の予約投稿と、サーバ cron の `wp-cron.php` を使います。cron は 1 分おきです。公開後は、そのホストの REST キャッシュを捨てます。詳細は [CACHE.md](CACHE.md) と [OPERATIONS.md](OPERATIONS.md) を見てください。

@@ -43,6 +43,9 @@ def main() -> None:
                 "acme_root: " + (work / "acme").as_posix(),
                 "apache_sites_available: " + (work / "apache").as_posix(),
                 "apache_sites_enabled: " + (work / "apache-enabled").as_posix(),
+                "env_name: stg",
+                "staging_parent_host: test.hoge.com",
+                "htpasswd_root: " + (work / "company-auth").as_posix(),
             ]
         )
         + "\n",
@@ -81,6 +84,7 @@ def main() -> None:
         "ProxyPassReverse /wp/",
         "CacheEnable disk",
         "acme-challenge",
+        "X-Robots-Tag",
     ]
     missing = [item for item in required if item not in text]
     if missing:
